@@ -48,6 +48,10 @@ Trusted publishing has to be allowed once per package, by the owner, on each reg
 | npm | npmjs.com > package > Settings > Trusted Publisher > GitHub Actions | organisation `Negentro-ai`, repository `piyapi-sdks`, workflow `release.yml`, environment `release` |
 | PyPI | pypi.org > project > Settings > Publishing > Add a new publisher > GitHub | owner `Negentro-ai`, repository `piyapi-sdks`, workflow `release.yml`, environment `release` |
 
+npm can also do it from the command line, one two-factor approval per package (done for all four on 2 December 2026):
+`npm trust github @piyapi/<package> --file release.yml --repo Negentro-ai/piyapi-sdks --env release --allow-publish`.
+`npm trust list @piyapi/<package>` shows the result. PyPI has no command for it.
+
 ### Publishing by hand (fallback)
 
 From the PiyAPI checkout: `npm publish --access public` in the package folder (the `piyapi` npm account has
