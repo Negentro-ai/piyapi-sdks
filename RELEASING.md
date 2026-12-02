@@ -11,7 +11,7 @@ PiyAPI checkout, then sync the mirror.
 | `@piyapi/mcp-server` | npm | 2.4.0 |
 | `@piyapi/ai-sdk` | npm | 0.1.1 |
 | `@piyapi/memory-widget` | npm | 0.1.1 |
-| `piyapi-memory` | PyPI | 0.3.1 |
+| `piyapi-memory` | PyPI | 0.4.0 |
 | `piyapi-langchain` | PyPI | 0.1.1 |
 | `piyapi-langgraph` | PyPI | 0.1.1 |
 | `piyapi-llamaindex` | PyPI | 0.1.1 |
@@ -19,7 +19,8 @@ PiyAPI checkout, then sync the mirror.
 All eight were first published on 2 December 2026, and patched the same day: licence text in every package, accurate
 MCP figures and tool titles, type definitions for the widget, and no Pydantic deprecation warning. The first
 releases through `release.yml` (trusted publishing) followed that evening: `@piyapi/sdk` 1.2.0 and
-`@piyapi/mcp-server` 2.4.0. A run that is started again asks for approval again.
+`@piyapi/mcp-server` 2.4.0. A run that is started again asks for approval again. `piyapi-memory` 0.4.0 was uploaded
+by hand (see below): PyPI refused the workflow's token.
 
 ## Releasing a new version
 
@@ -53,6 +54,13 @@ Trusted publishing has to be allowed once per package, by the owner, on each reg
 npm can also do it from the command line, one two-factor approval per package (done for all four on 2 December 2026):
 `npm trust github @piyapi/<package> --file release.yml --repo Negentro-ai/piyapi-sdks --env release --allow-publish`.
 `npm trust list @piyapi/<package>` shows the result. PyPI has no command for it.
+
+**PyPI does not accept this repository's tokens yet.** The publishers above are set up correctly, but GitHub gives this
+repository (created 2 December 2026) immutable OIDC subjects, `repo:Negentro-ai@323351984/piyapi-sdks@1480393494:…`,
+and PyPI answers `invalid-publisher` ("valid token, but no corresponding publisher"). Setting
+`use_immutable_subject=false` on the repository is accepted by the API and has no effect. npm and the MCP registry
+accept the same tokens. Until PyPI matches these subjects, release the Python packages by hand, as below, with a token
+scoped to the one project.
 
 ### Publishing by hand (fallback)
 
