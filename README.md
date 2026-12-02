@@ -1,5 +1,7 @@
 # PiyAPI SDKs and integrations
 
+[![piyapi-mcp-server MCP server](https://glama.ai/mcp/servers/Negentro-ai/piyapi-sdks/badges/score.svg)](https://glama.ai/mcp/servers/Negentro-ai/piyapi-sdks)
+
 Client libraries and app integrations for **PiyAPI by Negentro**, the memory layer for AI agents: 84.1% on BEAM-1M,
 93.6% on LongMemEval-S and 97% fewer tokens than the full history, with every answer
 [published](https://github.com/Negentro-ai/piyapi-benchmarks).
