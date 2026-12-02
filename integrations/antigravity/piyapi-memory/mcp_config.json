@@ -1,0 +1,23 @@
+{
+  "mcpServers": {
+    "piyapi": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@piyapi/mcp-server@2.3.0"
+      ],
+      "env": {
+        "PIYAPI_API_KEY": "${PIYAPI_API_KEY}",
+        "PIYAPI_MCP_PROFILE": "core"
+      },
+      "variables": [
+        {
+          "name": "PIYAPI_API_KEY",
+          "description": "Your PiyAPI API key, from https://piyapi.cloud",
+          "sensitive": true,
+          "required": true
+        }
+      ]
+    }
+  }
+}

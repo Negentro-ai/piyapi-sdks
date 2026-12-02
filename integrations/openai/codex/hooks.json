@@ -1,0 +1,52 @@
+{
+  "description": "PiyAPI memory hooks. Copy openai/codex/piyapi/ to ~/.codex/piyapi/ first.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ~/.codex/piyapi/piyapi-hook.cjs session-start --app codex",
+            "timeout": 10,
+            "statusMessage": "Loading PiyAPI memory"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ~/.codex/piyapi/piyapi-hook.cjs prompt --app codex",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ~/.codex/piyapi/piyapi-hook.cjs response --app codex",
+            "timeout": 30,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ~/.codex/piyapi/piyapi-hook.cjs capture-final --app codex",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "piyapi": {
+      "url": "https://mcp.piyapi.cloud/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_PIYAPI_API_KEY"
+      }
+    }
+  }
+}

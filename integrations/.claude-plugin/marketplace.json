@@ -1,0 +1,19 @@
+{
+  "name": "piyapi",
+  "owner": {
+    "name": "PiyAPI",
+    "url": "https://piyapi.cloud"
+  },
+  "metadata": {
+    "description": "PiyAPI plugins for Claude Code: long-term memory and agent guardrails."
+  },
+  "plugins": [
+    {
+      "name": "piyapi-memory",
+      "source": "./claude-code",
+      "description": "Long-term memory for Claude Code through PiyAPI (MCP server, memory skill, session hooks).",
+      "version": "2.3.0",
+      "category": "productivity"
+    }
+  ]
+}

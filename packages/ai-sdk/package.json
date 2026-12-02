@@ -1,0 +1,71 @@
+{
+  "name": "@piyapi/ai-sdk",
+  "version": "0.1.0",
+  "description": "PiyAPI memory for the Vercel AI SDK: a language-model middleware and agent tools",
+  "main": "dist/index.js",
+  "module": "dist/index.mjs",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsup src/index.ts --format cjs,esm --dts --clean",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "npm run typecheck && npm run test && npm run build"
+  },
+  "keywords": [
+    "piyapi",
+    "ai",
+    "ai-sdk",
+    "vercel-ai-sdk",
+    "memory",
+    "middleware",
+    "agents",
+    "agent-memory",
+    "llm-memory",
+    "long-term-memory",
+    "ai-agents"
+  ],
+  "author": "PiyAPI Team",
+  "license": "MIT",
+  "homepage": "https://docs.negentro.tech/integrations/vercel-ai",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "peerDependencies": {
+    "ai": "^7.0.170",
+    "zod": "^3.25.76 || ^4.1.8"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "ai": "7.0.170",
+    "tsup": "8.5.1",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12",
+    "zod": "4.6.7"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Negentro-ai/piyapi-sdks.git",
+    "directory": "packages/ai-sdk"
+  },
+  "bugs": {
+    "url": "https://github.com/Negentro-ai/piyapi-sdks/issues"
+  }
+}

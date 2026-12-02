@@ -1,0 +1,24 @@
+{
+  "inputs": [
+    {
+      "type": "promptString",
+      "id": "piyapi-api-key",
+      "description": "PiyAPI API key",
+      "password": true
+    }
+  ],
+  "servers": {
+    "piyapi": {
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@piyapi/mcp-server@2.3.0"
+      ],
+      "env": {
+        "PIYAPI_API_KEY": "${input:piyapi-api-key}",
+        "PIYAPI_MCP_PROFILE": "core"
+      }
+    }
+  }
+}

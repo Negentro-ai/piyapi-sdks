@@ -1,0 +1,48 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "piyapi-langchain"
+version = "0.1.0"
+description = "LangChain VectorStore adapter for PiyAPI Memory"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.9"
+authors = [
+    { name = "PiyAPI Team", email = "care.piyapi@outlook.com" }
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+keywords = ["langchain", "vectorstore", "piyapi", "memory", "embeddings", "ai"]
+dependencies = [
+    "langchain-core>=0.1.0",
+    "piyapi-memory>=0.2.0",
+    "pydantic>=2.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0.0",
+    "pytest-asyncio>=0.21.0",
+    "hypothesis>=6.0.0",
+]
+
+[project.urls]
+Homepage = "https://www.negentro.tech"
+Documentation = "https://docs.negentro.tech/integrations/langchain"
+Repository = "https://github.com/Negentro-ai/piyapi-sdks"
+Issues = "https://github.com/Negentro-ai/piyapi-sdks/issues"
+Changelog = "https://docs.negentro.tech/release-notes"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/piyapi_langchain"]

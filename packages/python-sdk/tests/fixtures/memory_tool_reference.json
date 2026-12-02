@@ -1,0 +1,197 @@
+{
+  "_about": "Memory tool outputs from anthropic's BetaLocalFilesystemMemoryTool; see packages/python-sdk/tests/test_memory_tool_reference.py",
+  "steps": [
+    {
+      "input": {
+        "command": "create",
+        "path": "/memories/notes.md",
+        "file_text": "Meeting notes:\n- one\n- two\n"
+      },
+      "output": "File created successfully at: /memories/notes.md"
+    },
+    {
+      "input": {
+        "command": "view",
+        "path": "/memories/notes.md"
+      },
+      "output": "Here's the content of /memories/notes.md with line numbers:\n     1\tMeeting notes:\n     2\t- one\n     3\t- two\n     4\t"
+    },
+    {
+      "input": {
+        "command": "view",
+        "path": "/memories/notes.md",
+        "view_range": [2, -1]
+      },
+      "output": "Here's the content of /memories/notes.md with line numbers:\n     2\t- one\n     3\t- two\n     4\t"
+    },
+    {
+      "input": {
+        "command": "view",
+        "path": "/memories/notes.md",
+        "view_range": [1, 2]
+      },
+      "output": "Here's the content of /memories/notes.md with line numbers:\n     1\tMeeting notes:\n     2\t- one"
+    },
+    {
+      "input": {
+        "command": "str_replace",
+        "path": "/memories/notes.md",
+        "old_str": "- two",
+        "new_str": "- 2 ($& stays literal)"
+      },
+      "output": "The memory file has been edited. Here is the snippet showing the change (with line numbers):\n     1\tMeeting notes:\n     2\t- one\n     3\t- 2 ($& stays literal)\n     4\t"
+    },
+    {
+      "input": {
+        "command": "insert",
+        "path": "/memories/notes.md",
+        "insert_line": 1,
+        "insert_text": "- inserted\n"
+      },
+      "output": "The file /memories/notes.md has been edited."
+    },
+    {
+      "input": {
+        "command": "insert",
+        "path": "/memories/notes.md",
+        "insert_line": 0,
+        "insert_text": "top"
+      },
+      "output": "The file /memories/notes.md has been edited."
+    },
+    {
+      "input": {
+        "command": "view",
+        "path": "/memories/notes.md"
+      },
+      "output": "Here's the content of /memories/notes.md with line numbers:\n     1\ttop\n     2\tMeeting notes:\n     3\t- inserted\n     4\t- one\n     5\t- 2 ($& stays literal)\n     6\t"
+    },
+    {
+      "input": {
+        "command": "create",
+        "path": "/memories/dir/a.txt",
+        "file_text": "alpha"
+      },
+      "output": "File created successfully at: /memories/dir/a.txt"
+    },
+    {
+      "input": {
+        "command": "view",
+        "path": "/memories/dir/a.txt"
+      },
+      "output": "Here's the content of /memories/dir/a.txt with line numbers:\n     1\talpha"
+    },
+    {
+      "input": {
+        "command": "str_replace",
+        "path": "/memories/dir/a.txt",
+        "old_str": "alpha",
+        "new_str": "alpha\nbeta\ngamma"
+      },
+      "output": "The memory file has been edited. Here is the snippet showing the change (with line numbers):\n     1\talpha\n     2\tbeta\n     3\tgamma"
+    },
+    {
+      "input": {
+        "command": "rename",
+        "old_path": "/memories/dir/a.txt",
+        "new_path": "/memories/dir/b.txt"
+      },
+      "output": "Successfully renamed /memories/dir/a.txt to /memories/dir/b.txt"
+    },
+    {
+      "input": {
+        "command": "view",
+        "path": "/memories/dir/b.txt"
+      },
+      "output": "Here's the content of /memories/dir/b.txt with line numbers:\n     1\talpha\n     2\tbeta\n     3\tgamma"
+    },
+    {
+      "input": {
+        "command": "create",
+        "path": "/memories/unicode.md",
+        "file_text": "héllo — 世界 🎉\r\nline2\n\n"
+      },
+      "output": "File created successfully at: /memories/unicode.md"
+    },
+    {
+      "input": {
+        "command": "view",
+        "path": "/memories/unicode.md"
+      },
+      "output": "Here's the content of /memories/unicode.md with line numbers:\n     1\théllo — 世界 🎉\r\n     2\tline2\n     3\t\n     4\t"
+    },
+    {
+      "input": {
+        "command": "insert",
+        "path": "/memories/unicode.md",
+        "insert_line": 2,
+        "insert_text": "x"
+      },
+      "output": "The file /memories/unicode.md has been edited."
+    },
+    {
+      "input": {
+        "command": "view",
+        "path": "/memories/unicode.md"
+      },
+      "output": "Here's the content of /memories/unicode.md with line numbers:\n     1\théllo — 世界 🎉\r\n     2\tline2\n     3\tx\n     4\t"
+    },
+    {
+      "input": {
+        "command": "create",
+        "path": "/memories/long.txt",
+        "file_text": "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\n"
+      },
+      "output": "File created successfully at: /memories/long.txt"
+    },
+    {
+      "input": {
+        "command": "str_replace",
+        "path": "/memories/long.txt",
+        "old_str": "line 8\n",
+        "new_str": "LINE EIGHT\nand a half\n"
+      },
+      "output": "The memory file has been edited. Here is the snippet showing the change (with line numbers):\n     6\tline 6\n     7\tline 7\n     8\tLINE EIGHT\n     9\tand a half\n    10\tline 9"
+    },
+    {
+      "input": {
+        "command": "str_replace",
+        "path": "/memories/long.txt",
+        "old_str": "line 1\n",
+        "new_str": ""
+      },
+      "output": "The memory file has been edited. Here is the snippet showing the change (with line numbers):\n     1\tline 2\n     2\tline 3\n     3\tline 4"
+    },
+    {
+      "input": {
+        "command": "str_replace",
+        "path": "/memories/long.txt",
+        "old_str": "line 15\n",
+        "new_str": "last"
+      },
+      "output": "The memory file has been edited. Here is the snippet showing the change (with line numbers):\n    13\tline 13\n    14\tline 14\n    15\tlast"
+    },
+    {
+      "input": {
+        "command": "view",
+        "path": "/memories/long.txt",
+        "view_range": [12, 40]
+      },
+      "output": "Here's the content of /memories/long.txt with line numbers:\n    12\tline 12\n    13\tline 13\n    14\tline 14\n    15\tlast"
+    },
+    {
+      "input": {
+        "command": "delete",
+        "path": "/memories/dir"
+      },
+      "output": "Successfully deleted /memories/dir"
+    },
+    {
+      "input": {
+        "command": "delete",
+        "path": "/memories/long.txt"
+      },
+      "output": "Successfully deleted /memories/long.txt"
+    }
+  ]
+}

@@ -1,0 +1,86 @@
+{
+  "name": "piyapi-memory",
+  "version": "2.3.0",
+  "description": "Long-term memory for Claude Code through PiyAPI: recall decisions, preferences and project facts across sessions, and save new ones.",
+  "author": {
+    "name": "PiyAPI",
+    "url": "https://piyapi.cloud"
+  },
+  "homepage": "https://piyapi.cloud",
+  "license": "MIT",
+  "keywords": [
+    "memory",
+    "mcp",
+    "piyapi",
+    "long-term-memory",
+    "agent-memory"
+  ],
+  "userConfig": {
+    "api_key": {
+      "type": "string",
+      "title": "PiyAPI API key",
+      "description": "Your PiyAPI key, from https://piyapi.cloud. Stored in the system keychain.",
+      "sensitive": true,
+      "required": true
+    },
+    "base_url": {
+      "type": "string",
+      "title": "PiyAPI API URL",
+      "description": "Change only for a self-hosted PiyAPI.",
+      "default": "https://api.piyapi.cloud",
+      "required": false
+    },
+    "capture": {
+      "type": "boolean",
+      "title": "Save sessions to memory",
+      "description": "Send each session (your prompts and Claude's replies, secrets redacted) to PiyAPI at Stop, PreCompact and SessionEnd. Off: nothing is sent.",
+      "default": true,
+      "required": false
+    },
+    "capture_tools": {
+      "type": "boolean",
+      "title": "Include tool calls",
+      "description": "Also save tool calls (first 200 characters) and tool results (first 500 characters).",
+      "default": false,
+      "required": false
+    },
+    "capture_batch": {
+      "type": "number",
+      "title": "Messages per save",
+      "description": "Messages to collect before a Stop sends them; PreCompact and SessionEnd send whatever is left.",
+      "default": 4,
+      "min": 1,
+      "max": 50,
+      "required": false
+    },
+    "session_context": {
+      "type": "boolean",
+      "title": "Load memory at session start",
+      "description": "Add what PiyAPI remembers about this repository to the start of each session.",
+      "default": true,
+      "required": false
+    },
+    "context_tokens": {
+      "type": "number",
+      "title": "Session-start memory budget (tokens)",
+      "description": "Most tokens of memory added at session start.",
+      "default": 1500,
+      "min": 500,
+      "max": 8000,
+      "required": false
+    },
+    "prompt_recall": {
+      "type": "boolean",
+      "title": "Recall on every prompt",
+      "description": "Search memory for each prompt and add the top matches. Adds up to 3 seconds and a few hundred tokens per prompt.",
+      "default": false,
+      "required": false
+    },
+    "namespace": {
+      "type": "string",
+      "title": "Namespace (optional)",
+      "description": "Leave empty to keep one namespace per repository (from its git remote). Letters, digits, . _ : - only.",
+      "required": false
+    }
+  }
+}

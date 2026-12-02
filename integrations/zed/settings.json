@@ -1,0 +1,15 @@
+{
+  "context_servers": {
+    "piyapi": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@piyapi/mcp-server@2.3.0"
+      ],
+      "env": {
+        "PIYAPI_API_KEY": "YOUR_PIYAPI_API_KEY",
+        "PIYAPI_MCP_PROFILE": "core"
+      }
+    }
+  }
+}

@@ -1,0 +1,58 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "piyapi-langgraph"
+version = "0.1.0"
+description = "LangGraph long-term memory store (BaseStore) on PiyAPI memory files"
+readme = "README.md"
+license = "MIT"
+# langgraph 1.x and langgraph-checkpoint 4.x (where BaseStore lives) require Python 3.10+.
+requires-python = ">=3.10"
+authors = [
+    { name = "PiyAPI Team", email = "care.piyapi@outlook.com" }
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+keywords = ["langgraph", "store", "long-term memory", "piyapi", "memory", "agents", "ai"]
+# Verified against langgraph 1.2.20 / langgraph-checkpoint 4.3.1 (langgraph.store.base.BaseStore).
+dependencies = [
+    "httpx>=0.28,<1",
+    "langgraph>=1.2.20,<2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
+]
+
+[project.urls]
+Homepage = "https://www.negentro.tech"
+Documentation = "https://docs.negentro.tech/integrations/langgraph"
+Repository = "https://github.com/Negentro-ai/piyapi-sdks"
+Issues = "https://github.com/Negentro-ai/piyapi-sdks/issues"
+Changelog = "https://docs.negentro.tech/release-notes"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/piyapi_langgraph"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"

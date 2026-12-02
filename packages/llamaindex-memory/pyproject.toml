@@ -1,0 +1,58 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "piyapi-llamaindex"
+version = "0.1.0"
+description = "LlamaIndex Memory block backed by PiyAPI (recall with /ask, store with conversation ingest)"
+readme = "README.md"
+license = "MIT"
+# llama-index-core 0.14 requires Python 3.10+.
+requires-python = ">=3.10"
+authors = [
+    { name = "PiyAPI Team", email = "care.piyapi@outlook.com" }
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+keywords = ["llamaindex", "llama-index", "memory", "piyapi", "agents", "ai"]
+# Verified against llama-index-core 0.14.25 (llama_index.core.memory.BaseMemoryBlock, Memory).
+dependencies = [
+    "httpx>=0.28,<1",
+    "llama-index-core>=0.14.25,<0.15",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
+]
+
+[project.urls]
+Homepage = "https://www.negentro.tech"
+Documentation = "https://docs.negentro.tech/integrations/llamaindex"
+Repository = "https://github.com/Negentro-ai/piyapi-sdks"
+Issues = "https://github.com/Negentro-ai/piyapi-sdks/issues"
+Changelog = "https://docs.negentro.tech/release-notes"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/piyapi_llamaindex"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"

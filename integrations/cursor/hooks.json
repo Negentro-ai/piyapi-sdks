@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": "node hooks/piyapi-hook.cjs session-start --app cursor",
+        "timeout": 10
+      }
+    ],
+    "beforeSubmitPrompt": [
+      {
+        "command": "node hooks/piyapi-hook.cjs prompt --app cursor",
+        "timeout": 5
+      }
+    ],
+    "afterAgentResponse": [
+      {
+        "command": "node hooks/piyapi-hook.cjs response --app cursor",
+        "timeout": 30
+      }
+    ],
+    "sessionEnd": [
+      {
+        "command": "node hooks/piyapi-hook.cjs capture-final --app cursor",
+        "timeout": 10
+      }
+    ]
+  }
+}

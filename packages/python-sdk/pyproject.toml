@@ -1,0 +1,80 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "piyapi-memory"
+version = "0.3.0"
+description = "Official Python SDK for PiyAPI Memory - AI-native memory and context management"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.8"
+authors = [
+    { name = "PiyAPI Team", email = "care.piyapi@outlook.com" }
+]
+keywords = [
+    "ai",
+    "memory",
+    "vector-database",
+    "semantic-search",
+    "embeddings",
+    "langchain",
+    "llm",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Typing :: Typed",
+]
+dependencies = [
+    "httpx>=0.24.0",
+    "pydantic>=2.0.0",
+]
+
+[project.optional-dependencies]
+async = ["httpx[http2]>=0.24.0"]
+dev = [
+    "pytest>=7.0.0",
+    "pytest-asyncio>=0.21.0",
+    "pytest-cov>=4.0.0",
+    "hypothesis>=6.0.0",
+    "respx>=0.20.0",
+    "mypy>=1.0.0",
+    "ruff>=0.1.0",
+]
+
+[project.urls]
+Homepage = "https://www.negentro.tech"
+Documentation = "https://docs.negentro.tech/integrations/sdks"
+Repository = "https://github.com/Negentro-ai/piyapi-sdks"
+Issues = "https://github.com/Negentro-ai/piyapi-sdks/issues"
+Changelog = "https://docs.negentro.tech/release-notes"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/piyapi_memory"]
+# py.typed marks the package as typed (PEP 561) so mypy and pyright read its annotations.
+artifacts = ["src/piyapi_memory/py.typed"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.8"
+strict = true
+warn_return_any = true
+warn_unused_configs = true
+
+[tool.ruff]
+target-version = "py38"
+line-length = 100
+select = ["E", "F", "I", "N", "W", "UP", "B", "C4", "SIM"]

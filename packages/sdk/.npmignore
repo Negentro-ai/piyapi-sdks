@@ -1,0 +1,18 @@
+# Source files (dist is published)
+src/
+
+# Tests
+**/*.test.ts
+**/__tests__/
+
+# Config files
+tsconfig.json
+vitest.config.ts
+.eslintrc*
+
+# Development
+.gitignore
+.github/
+
+# Coverage
+coverage/

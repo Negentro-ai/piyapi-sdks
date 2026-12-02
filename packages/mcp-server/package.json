@@ -1,0 +1,67 @@
+{
+  "name": "@piyapi/mcp-server",
+  "version": "2.3.0",
+  "description": "Enterprise MCP server for PiyAPI Cognitive Memory (63 tools, or 6 with PIYAPI_MCP_PROFILE=core; 7 prompts, 8 resources) — persistent memory, active inference, knowledge graph, speculative branching, sleep consolidation, and compliance",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "piyapi-mcp": "dist/index.js",
+    "piyapi-mcp-server": "dist/index.js",
+    "mcp-server": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc && chmod +x dist/index.js",
+    "sync-schemas": "node scripts/sync-ide-schemas.cjs",
+    "test": "node scripts/test-agent-purpose.cjs && node scripts/test-end-user.cjs && node scripts/test-retry-policy.cjs && node scripts/test-tool-output.cjs && node scripts/test-mcp-server.cjs && node scripts/test-sse-transport.cjs && node scripts/test-streamable-http.cjs && node scripts/test-oauth.cjs && node scripts/test-research-tools.cjs && node scripts/test-install.cjs && node scripts/test-status.cjs && node scripts/test-processing-client.cjs && node scripts/test-integrations.cjs && node scripts/test-claude-hooks.cjs && node scripts/test-profile-resource.cjs && node scripts/test-skills.cjs && node scripts/test-resource-subscriptions.cjs && node scripts/test-media-tools.cjs && node scripts/test-file-tools.cjs && node scripts/test-check-tool.cjs && node scripts/test-record-refs.cjs",
+    "test:oauth": "node scripts/test-oauth.cjs",
+    "test:hooks": "node scripts/test-claude-hooks.cjs",
+    "test:sse": "node scripts/test-sse-transport.cjs",
+    "start": "node dist/index.js",
+    "start:sse": "node dist/index.js --sse",
+    "dev": "ts-node src/index.ts",
+    "test:http": "node scripts/test-streamable-http.cjs",
+    "generate:integrations": "node scripts/generate-integrations.cjs",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "keywords": [
+    "agent-memory",
+    "ai",
+    "antigravity",
+    "claude",
+    "codex",
+    "cursor",
+    "long-term-memory",
+    "mcp",
+    "memory",
+    "model-context-protocol",
+    "piyapi",
+    "llm-memory",
+    "ai-agents"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.27.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.3.0",
+    "@types/node": "^20.0.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "instructions.md",
+    "hooks/piyapi-hook.cjs"
+  ],
+  "homepage": "https://docs.negentro.tech/integrations/mcp",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Negentro-ai/piyapi-sdks.git",
+    "directory": "packages/mcp-server"
+  },
+  "bugs": {
+    "url": "https://github.com/Negentro-ai/piyapi-sdks/issues"
+  }
+}

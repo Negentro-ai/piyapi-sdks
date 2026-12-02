@@ -1,0 +1,36 @@
+{
+  "name": "@piyapi/memory-widget",
+  "version": "0.1.0",
+  "description": "<piyapi-memories>: a framework-free web component that lets an app's end users see, search, correct and forget what PiyAPI remembers about them",
+  "main": "src/piyapi-memories.js",
+  "browser": "src/piyapi-memories.js",
+  "files": [
+    "src/piyapi-memories.js",
+    "README.md"
+  ],
+  "sideEffects": true,
+  "scripts": {
+    "sync-embed": "node scripts/sync-embed.mjs"
+  },
+  "keywords": [
+    "piyapi",
+    "memory",
+    "web-component",
+    "privacy",
+    "gdpr",
+    "agent-memory",
+    "llm-memory",
+    "long-term-memory",
+    "ai-agents"
+  ],
+  "license": "MIT",
+  "homepage": "https://www.negentro.tech",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Negentro-ai/piyapi-sdks.git",
+    "directory": "packages/memory-widget"
+  },
+  "bugs": {
+    "url": "https://github.com/Negentro-ai/piyapi-sdks/issues"
+  }
+}

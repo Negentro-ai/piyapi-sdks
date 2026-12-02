@@ -1,0 +1,60 @@
+{
+  "manifest_version": "0.3",
+  "name": "piyapi-memory",
+  "display_name": "PiyAPI Memory",
+  "version": "2.3.0",
+  "description": "Long-term memory for Claude: recall and save facts, preferences and decisions across chats.",
+  "long_description": "Connects Claude Desktop to PiyAPI, a memory API for AI agents. Claude recalls what you told it before (people, projects, preferences, decisions) and saves what lasts. Your key is stored in the system keychain.",
+  "author": {
+    "name": "PiyAPI",
+    "url": "https://piyapi.cloud"
+  },
+  "homepage": "https://piyapi.cloud",
+  "license": "MIT",
+  "keywords": [
+    "memory",
+    "piyapi",
+    "long-term memory"
+  ],
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": [
+        "${__dirname}/server/index.js"
+      ],
+      "env": {
+        "PIYAPI_API_KEY": "${user_config.api_key}",
+        "PIYAPI_MCP_PROFILE": "${user_config.profile}"
+      }
+    }
+  },
+  "user_config": {
+    "api_key": {
+      "type": "string",
+      "title": "PiyAPI API key",
+      "description": "Your PiyAPI key (from https://piyapi.cloud). Stored in the system keychain.",
+      "sensitive": true,
+      "required": true
+    },
+    "profile": {
+      "type": "string",
+      "title": "Tool set",
+      "description": "\"core\" (6 memory tools, fewer tokens) or \"full\" (all 54 tools).",
+      "default": "core",
+      "required": false
+    }
+  },
+  "tools_generated": true,
+  "compatibility": {
+    "platforms": [
+      "darwin",
+      "win32",
+      "linux"
+    ],
+    "runtimes": {
+      "node": ">=18.0.0"
+    }
+  }
+}

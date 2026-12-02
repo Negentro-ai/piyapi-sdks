@@ -1,0 +1,17 @@
+{
+  "mcp": {
+    "piyapi": {
+      "type": "local",
+      "command": [
+        "npx",
+        "-y",
+        "@piyapi/mcp-server@2.3.0"
+      ],
+      "environment": {
+        "PIYAPI_API_KEY": "YOUR_PIYAPI_API_KEY",
+        "PIYAPI_MCP_PROFILE": "core"
+      },
+      "enabled": true
+    }
+  }
+}
