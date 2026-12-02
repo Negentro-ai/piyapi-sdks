@@ -8,13 +8,11 @@ Every published version of the PiyAPI client libraries, newest first. Dates are 
 | --- | --- |
 | `@piyapi/sdk` | 1.2.0 |
 | `@piyapi/mcp-server` | 2.4.0 |
-| `piyapi-memory` | 0.4.0 |
 
 - **`@piyapi/sdk`:** `ask()` and `askStream()` take `providerKey`, `provider`, `baseUrl` and `model`. The answer is
   then written by that provider and billed to that key. A key the provider refuses comes back as an error (401, or
   400 with the provider's own words), never as an answer from PiyAPI's model. Without `model`, the server picks a model
   that provider serves (`gpt-5-mini` for OpenAI keys).
-- **`piyapi-memory`:** the same options on `ask()` of both clients: `provider_key`, `provider`, `base_url`, `model`.
 - **`@piyapi/mcp-server`:**
   - `PIYAPI_PROVIDER_KEY` (with `PIYAPI_PROVIDER`, `PIYAPI_PROVIDER_BASE_URL`, `PIYAPI_MODEL`) answers `ask_memory`
     with the install's own model key. HTTP callers that bring their own PiyAPI key never get it.

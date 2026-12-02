@@ -7,8 +7,8 @@ PiyAPI checkout, then sync the mirror.
 
 | Package | Registry | Current |
 | --- | --- | --- |
-| `@piyapi/sdk` | npm | 1.1.1 |
-| `@piyapi/mcp-server` | npm | 2.3.2 |
+| `@piyapi/sdk` | npm | 1.2.0 |
+| `@piyapi/mcp-server` | npm | 2.4.0 |
 | `@piyapi/ai-sdk` | npm | 0.1.1 |
 | `@piyapi/memory-widget` | npm | 0.1.1 |
 | `piyapi-memory` | PyPI | 0.3.1 |
@@ -17,7 +17,9 @@ PiyAPI checkout, then sync the mirror.
 | `piyapi-llamaindex` | PyPI | 0.1.1 |
 
 All eight were first published on 2 December 2026, and patched the same day: licence text in every package, accurate
-MCP figures and tool titles, type definitions for the widget, and no Pydantic deprecation warning.
+MCP figures and tool titles, type definitions for the widget, and no Pydantic deprecation warning. The first
+releases through `release.yml` (trusted publishing) followed that evening: `@piyapi/sdk` 1.2.0 and
+`@piyapi/mcp-server` 2.4.0. A run that is started again asks for approval again.
 
 ## Releasing a new version
 
