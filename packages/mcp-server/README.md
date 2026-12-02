@@ -8,7 +8,7 @@ Technical Specification, Operational Architecture, and Complete User Manual for 
 | Property                     | Value                                          |
 | :--------------------------- | :--------------------------------------------- |
 | Package Name                 | `@piyapi/mcp-server`                           |
-| Specification Version        | `2.3.0`                                        |
+| Specification Version        | `2.3.1`                                        |
 | Protocol Standard            | MCP Version `2024-11-05`                       |
 | Registered Tool Count        | 63 tools                                       |
 | Connected Resources          | 8 resources (7 static, 1 URI template)         |

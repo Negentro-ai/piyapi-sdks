@@ -85,13 +85,13 @@ npx -y @piyapi/mcp-server --http --host 127.0.0.1                               
 
   - Not yet tried inside ChatGPT or claude.ai themselves.
 
-- **The configs here pin `@piyapi/mcp-server@2.3.0`, which is not on npm yet** (checked 2026-11-07: `latest` is
-  2.2.0). They will not start until 2.3.0 is published.
+- **The configs here pin `@piyapi/mcp-server@2.3.1`**, so every app runs the same tested build.
 - **The installer and `--http` need 2.2.0 or later.** 2.2.0 has been `latest` on npm since 2026-11-01, so
   `npx -y @piyapi/mcp-server` gets it; an older cached copy can be refreshed with `npx -y @piyapi/mcp-server@latest`.
-- **The GitHub repository is private.** `/plugin marketplace add owner/repo`, `gemini extensions install <url>` and
-  `agy plugin install <url>` need a public repository with this folder at its root. Local paths work today. Gemini CLI
-  cannot install from a subfolder.
+- **This folder is public** at [github.com/Negentro-ai/piyapi-sdks](https://github.com/Negentro-ai/piyapi-sdks/tree/main/integrations),
+  but under `integrations/`. `/plugin marketplace add owner/repo`, `gemini extensions install <url>` and
+  `agy plugin install <url>` need this folder at a repository's root, so they need a repository of their own. Local
+  paths work today. Gemini CLI cannot install from a subfolder.
 - **Not tested inside the apps.** Configs were checked by the vendors' validators where one exists (Claude Code,
   Antigravity), by starting the server exactly as each config says, and by parsing. Nothing ran inside Cursor, VS Code,
   Windsurf, Zed or the others.

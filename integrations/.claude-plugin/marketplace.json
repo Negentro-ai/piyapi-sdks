@@ -12,7 +12,7 @@
       "name": "piyapi-memory",
       "source": "./claude-code",
       "description": "Long-term memory for Claude Code through PiyAPI (MCP server, memory skill, session hooks).",
-      "version": "2.3.0",
+      "version": "2.3.1",
       "category": "productivity"
     }
   ]
