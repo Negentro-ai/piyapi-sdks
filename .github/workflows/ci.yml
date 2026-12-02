@@ -1,0 +1,110 @@
+# Runs every package's tests on every supported runtime, so the versions each package claims (package.json "engines",
+# pyproject "requires-python") are tested rather than assumed.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node:
+    name: ${{ matrix.package }} (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { package: sdk, node: 18 }
+          - { package: sdk, node: 20 }
+          - { package: sdk, node: 22 }
+          - { package: sdk, node: 24 }
+          - { package: mcp-server, node: 18 }
+          - { package: mcp-server, node: 20 }
+          - { package: mcp-server, node: 22 }
+          - { package: mcp-server, node: 24 }
+          - { package: ai-sdk, node: 22 }
+          - { package: ai-sdk, node: 24 }
+    defaults:
+      run:
+        working-directory: packages/${{ matrix.package }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci --no-audit --no-fund
+      - name: Type-check
+        if: matrix.package != 'mcp-server'
+        run: npm run typecheck
+      - name: Build
+        run: npm run build
+      - name: Test
+        run: npm test
+      - name: Check the build has every client method
+        if: matrix.package == 'sdk'
+        run: npm run check:dist
+      - name: Pack
+        run: npm pack --dry-run
+
+  memory-widget:
+    name: memory-widget
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/memory-widget
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Script parses
+        run: node --check src/piyapi-memories.js
+      - name: Type definitions compile
+        run: npx -y -p typescript@5 tsc --noEmit --strict --lib es2020,dom src/piyapi-memories.d.ts
+      - name: Pack
+        run: npm pack --dry-run
+
+  python:
+    name: ${{ matrix.package }} (Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [python-sdk, langchain-adapter, langgraph-store, llamaindex-memory]
+        python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14']
+        exclude:
+          # langgraph 1.x and llama-index-core 0.14 need Python 3.10+.
+          - { package: langgraph-store, python: '3.9' }
+          - { package: llamaindex-memory, python: '3.9' }
+        include:
+          # piyapi-memory declares Python 3.8; the newest runner images no longer ship it.
+          - { package: python-sdk, python: '3.8', os: ubuntu-22.04 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          allow-prereleases: true
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          # The integrations depend on piyapi-memory: test them against this repository's copy, not PyPI's.
+          if [ "${{ matrix.package }}" != "python-sdk" ]; then pip install ./packages/python-sdk; fi
+          pip install -e "./packages/${{ matrix.package }}[dev]"
+      - name: Test
+        working-directory: packages/${{ matrix.package }}
+        run: python -m pytest -q -p no:cacheprovider
+      - name: Build and check the distributions
+        run: |
+          pip install build twine
+          python -m build --outdir dist "packages/${{ matrix.package }}"
+          twine check dist/*

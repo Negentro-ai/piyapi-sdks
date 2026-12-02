@@ -1,0 +1,23 @@
+name: Feature or integration request
+description: A method, option or framework integration you need
+labels: [enhancement]
+body:
+  - type: input
+    id: package
+    attributes:
+      label: Package or framework
+      placeholder: "@piyapi/sdk, piyapi-langgraph, or a framework we do not support yet"
+    validations:
+      required: true
+  - type: textarea
+    id: need
+    attributes:
+      label: What you are trying to do
+      description: The task, and what stops you today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: The call, option or integration you have in mind, if any.

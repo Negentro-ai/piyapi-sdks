@@ -1,0 +1,48 @@
+name: Bug report
+description: Something in one of the PiyAPI packages does not work as documented
+labels: [bug]
+body:
+  - type: dropdown
+    id: package
+    attributes:
+      label: Package
+      options:
+        - "@piyapi/sdk"
+        - "@piyapi/mcp-server"
+        - "@piyapi/ai-sdk"
+        - "@piyapi/memory-widget"
+        - piyapi-memory
+        - piyapi-langchain
+        - piyapi-langgraph
+        - piyapi-llamaindex
+        - integrations/ (an app config)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Package version
+      placeholder: "1.1.1"
+    validations:
+      required: true
+  - type: input
+    id: runtime
+    attributes:
+      label: Runtime and OS
+      placeholder: "Node 22.14 on macOS 15 / Python 3.12 on Ubuntu 24.04 / Claude Code 2.x"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What you ran and what happened
+      description: The smallest code or command that shows the problem, and the full error. Remove API keys first.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true

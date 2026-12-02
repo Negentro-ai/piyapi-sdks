@@ -21,20 +21,37 @@ MCP figures and tool titles, type definitions for the widget, and no Pydantic de
 
 ## Releasing a new version
 
-1. Bump the version in the package's `package.json` or `pyproject.toml`, and in its `_version.py` for the Python
-   packages (their contract tests check the two match).
-2. Run the package's tests: `npm test` (each npm `prepublishOnly` also type-checks, tests and builds; the SDK's then
-   runs `scripts/check-dist.cjs` on the build), or `pip install -e ".[dev]" && pytest`.
-3. Compare the built package with the version already published (`npm pack <name>@<current>`, or `pip download`) and
-   check that only the intended files changed. The unit tests run against the source, so this is what catches a build
-   that drops code.
-4. npm: `npm publish --access public` from the package folder. The `piyapi` account has two-factor authentication on
-   writes, so each publish opens an approval page in the browser.
-5. PyPI: `python -m build --outdir dist/<package> <package>`, `twine check`, then `twine upload` with a token scoped to
-   the project (`TWINE_USERNAME=__token__`).
-6. Check the registry pages, then sync the mirror: copy the tracked files of `packages/` and `integrations/` here.
+1. In the PiyAPI repository, bump the version in the package's `package.json` or `pyproject.toml`, and in its
+   `_version.py` for the Python packages (their contract tests check the two match). Run the package's tests and
+   commit.
+2. Sync this mirror from that commit, review the diff, add the release to `CHANGELOG.md`, and push:
 
-## Planned
+   ```bash
+   scripts/sync-from-piyapi.sh ~/Developer/piyapi <commit>
+   ```
 
-Trusted publishing from GitHub Actions (npm provenance and PyPI Trusted Publishers) will replace the tokens and the
-per-package approvals, and CI will run every package's tests on each push.
+   CI then runs every package's suite on every supported Node.js and Python version.
+3. Actions > **Release a package** > Run workflow, and pick the package. The workflow refuses a version the registry
+   already has, builds and tests it, shows which files changed since the published version, and waits in the
+   `release` environment for an owner's approval. Approve it under the run's "Review deployments".
+4. It then publishes with trusted publishing (no token; npm adds a provenance statement), tags
+   `<package>-v<version>` and creates the GitHub release.
+5. For `@piyapi/mcp-server`, once npm serves the new version, run **Publish to the MCP registry** too
+   (`gh workflow run mcp-registry.yml --repo Negentro-ai/piyapi-sdks`).
+
+### One-time registry setup
+
+Trusted publishing has to be allowed once per package, by the owner, on each registry:
+
+| Registry | Where | Values |
+| --- | --- | --- |
+| npm | npmjs.com > package > Settings > Trusted Publisher > GitHub Actions | organisation `Negentro-ai`, repository `piyapi-sdks`, workflow `release.yml`, environment `release` |
+| PyPI | pypi.org > project > Settings > Publishing > Add a new publisher > GitHub | owner `Negentro-ai`, repository `piyapi-sdks`, workflow `release.yml`, environment `release` |
+
+### Publishing by hand (fallback)
+
+From the PiyAPI checkout: `npm publish --access public` in the package folder (the `piyapi` npm account has
+two-factor authentication on writes, so each publish opens an approval page; open it in the browser that is signed in
+to npm), or `python -m build` and `twine upload` with a token scoped to the project. Before either, compare the built
+package with the version already published (`npm pack <name>@latest`, `pip download <name>`): the unit tests run
+against the source, so this is what catches a build that drops code.
