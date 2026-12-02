@@ -20,7 +20,16 @@ from langgraph.store.memory import InMemoryStore  # noqa: E402
 from piyapi_memory import AsyncPiyAPIClient, PiyAPIClient  # noqa: E402
 from piyapi_langchain.store import PiyAPIStore  # noqa: E402
 
-_FAKE = os.path.join(os.path.dirname(__file__), "..", "..", "python-sdk", "tests", "fake_memory_files.py")
+# A source distribution carries its own copy (pyproject.toml, sdist force-include); a checkout uses the Python SDK's.
+_HERE = os.path.dirname(__file__)
+_FAKE = next(
+    path
+    for path in (
+        os.path.join(_HERE, "fake_memory_files.py"),
+        os.path.join(_HERE, "..", "..", "python-sdk", "tests", "fake_memory_files.py"),
+    )
+    if os.path.exists(path)
+)
 _spec = importlib.util.spec_from_file_location("fake_memory_files", _FAKE)
 assert _spec and _spec.loader
 _fake_module = importlib.util.module_from_spec(_spec)

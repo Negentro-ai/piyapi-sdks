@@ -32,7 +32,7 @@ Options: `PiyAPIMemoryBlock(name="PiyAPIMemory", namespace="default", api_key=No
 max_context_tokens=None, fail_open=True, low_confidence_note=LOW_CONFIDENCE_NOTE, on_lookup=None, transport=None,
 http_client=None, priority=0, accept_short_term_memory=True)`. `base_url` defaults to `PIYAPI_BASE_URL`, else `https://api.piyapi.cloud`; trailing
 slashes and a trailing `/api/v1` are removed. Every request sends `Authorization: Bearer <key>`,
-`Content-Type: application/json` and `X-PiyAPI-Client: piyapi-llamaindex/0.1.0`. The API key is left out of `repr`
+`Content-Type: application/json` and `X-PiyAPI-Client: piyapi-llamaindex/<version>`. The API key is left out of `repr`
 and `model_dump`.
 
 ## What it sends

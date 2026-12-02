@@ -35,7 +35,7 @@ as a (async) context manager.
 Constructor: `PiyAPIStore(api_key=None, base_url=None, namespace="default", timeout=30.0, transport=None,
 async_transport=None, http_client=None, async_http_client=None)`. `base_url` defaults to `PIYAPI_BASE_URL`, else
 `https://api.piyapi.cloud`; trailing slashes and a trailing `/api/v1` are removed. Every request sends
-`Authorization: Bearer <key>`, `Content-Type: application/json` and `X-PiyAPI-Client: piyapi-langgraph/0.1.0`.
+`Authorization: Bearer <key>`, `Content-Type: application/json` and `X-PiyAPI-Client: piyapi-langgraph/<version>`.
 
 ## How items map to memory files
 

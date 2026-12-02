@@ -399,7 +399,7 @@ async def test_headers_on_every_request(api):
         assert request.headers["content-type"] == "application/json"
         assert request.headers["x-piyapi-client"] == f"piyapi-llamaindex/{__version__}"
         assert request.headers["x-piyapi-channel"] == "sdk"
-    assert __version__ == "0.1.0"
+    assert __version__ == "0.1.1"
 
 
 @pytest.mark.parametrize(

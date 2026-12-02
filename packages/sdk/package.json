@@ -1,8 +1,9 @@
 {
   "name": "@piyapi/sdk",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Official TypeScript SDK for the PiyAPI Memory API",
   "main": "dist/index.js",
+  "type": "commonjs",
   "module": "dist/index.mjs",
   "types": "dist/index.d.ts",
   "exports": {
@@ -29,7 +30,8 @@
     "test:watch": "vitest",
     "lint": "eslint src --ext .ts",
     "typecheck": "tsc --noEmit",
-    "prepublishOnly": "tsc --noEmit && vitest run && npm run build"
+    "check:dist": "node scripts/check-dist.cjs",
+    "prepublishOnly": "tsc --noEmit && vitest run && npm run build && node scripts/check-dist.cjs"
   },
   "keywords": [
     "piyapi",

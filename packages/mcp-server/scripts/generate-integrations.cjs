@@ -25,6 +25,8 @@ const pkg = require('../package.json');
 /** `@piyapi/mcp-server@<this version>`: every generated config pins it, so a release must re-run this script. */
 const PACKAGE = packageSpec(pkg.version);
 
+/** The full profile's tool count, from the built server (the manifest once said 54 when there were 63). */
+const TOOL_COUNT = require('../dist/index.js').TOOLS.length;
 const ROOT = path.resolve(__dirname, '..', '..', '..', 'integrations');
 const PROTOCOL = fs.readFileSync(path.join(ROOT, 'memory-protocol.md'), 'utf8').trim() + '\n';
 /** The protocol without its "# PiyAPI memory" title, for files that bring their own heading or frontmatter. */
@@ -281,7 +283,7 @@ add(
       profile: {
         type: 'string',
         title: 'Tool set',
-        description: '"core" (6 memory tools, fewer tokens) or "full" (all 54 tools).',
+        description: `"core" (6 memory tools, fewer tokens) or "full" (all ${TOOL_COUNT} tools).`,
         default: 'core',
         required: false,
       },

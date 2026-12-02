@@ -1,9 +1,10 @@
 {
   "name": "@piyapi/mcp-server",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "mcpName": "io.github.Negentro-ai/piyapi",
-  "description": "Enterprise MCP server for PiyAPI Cognitive Memory (63 tools, or 6 with PIYAPI_MCP_PROFILE=core; 7 prompts, 8 resources) — persistent memory, active inference, knowledge graph, speculative branching, sleep consolidation, and compliance",
+  "description": "Long-term memory for AI agents over MCP: store, search and answer from each user's memories in Claude Code, Cursor, Codex, Claude Desktop, VS Code and other MCP clients. 63 tools (6 in the core profile), 7 prompts, 7 resources and 3 resource templates; one-command installer for 20 apps.",
   "main": "dist/index.js",
+  "type": "commonjs",
   "types": "dist/index.d.ts",
   "bin": {
     "piyapi-mcp": "dist/index.js",

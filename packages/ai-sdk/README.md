@@ -126,7 +126,7 @@ After a call finishes with a final answer, the middleware stores the exchange in
 | `fetch`             | `typeof fetch`                                            | global `fetch`               | Custom `fetch` (tests, proxies).                                                                                                                                                                                                                                                       |
 
 Every request carries `Authorization: Bearer <apiKey>`, `Content-Type: application/json` and
-`X-PiyAPI-Client: piyapi-ai-sdk/0.1.0` (the server records the client on stored memories).
+`X-PiyAPI-Client: piyapi-ai-sdk/<version>` (the server records the client on stored memories).
 
 Namespaces can be up to 100 characters (the ingest endpoint's limit; `/ask` allows 200).
 

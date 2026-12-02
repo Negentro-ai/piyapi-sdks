@@ -65,8 +65,7 @@ class Memory(BaseModel):
         """The records in other systems this memory names (metadata["record_refs"]); [] when none."""
         return record_refs_of(self)
 
-    class Config:
-        frozen = True
+    model_config = ConfigDict(frozen=True)
 
 
 class MemoryCreate(BaseModel):

@@ -38,8 +38,12 @@ dependencies, and it talks only to the PiyAPI end-user routes.
 
 ## Use the web component
 
+From a CDN, from npm (`npm install @piyapi/memory-widget`, then `import "@piyapi/memory-widget";`), or as a copy
+of `src/piyapi-memories.js` served with your app. TypeScript types for the element, its events and `PiyapiMemories.client` ship
+with the package.
+
 ```html
-<script src="/vendor/piyapi-memories.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@piyapi/memory-widget@0.1/src/piyapi-memories.js"></script>
 <piyapi-memories api-base="https://api.piyapi.cloud"></piyapi-memories>
 <script>
   const widget = document.querySelector('piyapi-memories');

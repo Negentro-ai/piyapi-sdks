@@ -1704,6 +1704,8 @@ const ADDITIVE_TOOLS = new Set([
   'memory_add_transcript',
   'memory_add_media',
 ]);
+/** Unclassified tools that reach outside PiyAPI: a web page, or a connected service's data. */
+const OPEN_WORLD_TOOLS = new Set(['clip_web_page', 'trigger_connector_sync']);
 const TOOL_TITLES: Record<string, string> = {
   get_memory_context: 'Recall memories for a question',
   files_find: 'Find memory files by name',
@@ -1718,6 +1720,56 @@ const TOOL_TITLES: Record<string, string> = {
   delete_memory: 'Delete a memory',
   memory_add_transcript: 'Save a transcript',
   memory_add_media: 'Save an image',
+  get_memory: 'Show a memory',
+  memory_status: 'Check whether a memory is searchable yet',
+  list_memories: 'List memories',
+  batch_create: 'Save several memories at once',
+  get_status: 'Show status and pinned memories',
+  fuzzy_search: 'Search memories, tolerating typos',
+  session_mine: 'Find facts in a conversation (preview)',
+  session_propose: 'Propose a memory change (preview)',
+  session_commit: 'Save approved facts from a session',
+  get_context: 'Pack relevant memories into a token budget',
+  create_context_session: 'Start a context session (new memories only)',
+  get_conversation: 'Show a conversation',
+  get_graph: 'Show the memory graph',
+  graph_traverse: 'Follow connections from a memory',
+  create_relationship: 'Link two memories',
+  delete_relationship: 'Remove a link between two memories',
+  get_clusters: 'Show clusters of related memories',
+  kg_search: 'Search the knowledge graph',
+  kg_entities: 'List knowledge graph entities',
+  kg_time_travel: 'Show what was known at a date',
+  kg_ingest: 'Add text to the knowledge graph',
+  kg_stats: 'Show knowledge graph statistics',
+  check_phi: 'Check text for personal or health data',
+  deduplicate: 'Find duplicate memories',
+  version_history: "Show a memory's earlier versions",
+  rollback_memory: 'Restore an earlier version of a memory',
+  feedback_positive: 'Mark memories as helpful',
+  feedback_negative: 'Mark memories as unhelpful',
+  pin_memory: 'Pin or unpin a memory',
+  export_all: 'Export all user data',
+  list_projects: 'List projects',
+  list_topics: 'List topics',
+  list_topic_tunnels: 'Find topics shared across projects',
+  list_record_refs: 'List the records memories are about',
+  list_connectors: 'List connectors',
+  trigger_connector_sync: 'Sync a connector now',
+  clip_web_page: 'Save a web page',
+  get_connector_logs: 'Show connector sync logs',
+  get_user_profile: "Show the user's profile",
+  cognitive_health: 'Show memory health',
+  graph_consolidate: 'Consolidate memories into knowledge',
+  branch_create: 'Create a memory branch',
+  branch_list: 'List memory branches',
+  branch_get: 'Show a memory branch',
+  branch_merge: 'Merge a memory branch',
+  branch_discard: 'Discard a memory branch',
+  graph_edge_types: 'List relationship types',
+  export_citations: 'Export citations for memories',
+  list_documents: 'List documents',
+  document_stats: 'Show document statistics',
 };
 for (const tool of TOOLS as Array<{ name: string; annotations?: Record<string, unknown> }>) {
   const annotations: Record<string, unknown> = {};
@@ -1735,9 +1787,19 @@ for (const tool of TOOLS as Array<{ name: string; annotations?: Record<string, u
   } else if (ADDITIVE_TOOLS.has(tool.name)) {
     Object.assign(annotations, { readOnlyHint: false, destructiveHint: false });
   }
-  if (Object.keys(annotations).length > 0) {
-    // Memory lives in PiyAPI only: no tool here reaches the open web except clip_web_page (left unmarked).
+  if (
+    READ_ONLY_TOOLS.has(tool.name) ||
+    DESTRUCTIVE_TOOLS.has(tool.name) ||
+    ADDITIVE_TOOLS.has(tool.name)
+  ) {
+    // Memory lives in PiyAPI only: the classified tools never reach the open web.
     tool.annotations = { ...annotations, openWorldHint: false };
+  } else if (Object.keys(annotations).length > 0) {
+    // Unclassified tools get a title only: their approval stays the host's default, and toolScope keeps them from
+    // OAuth callers. Two of them do reach outside PiyAPI (a web page; a connected service), so they say so.
+    tool.annotations = OPEN_WORLD_TOOLS.has(tool.name)
+      ? { ...annotations, openWorldHint: true }
+      : annotations;
   }
 }
 

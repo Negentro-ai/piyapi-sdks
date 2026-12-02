@@ -5,7 +5,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "@piyapi/mcp-server@2.3.1"
+        "@piyapi/mcp-server@2.3.2"
       ],
       "env": {
         "PIYAPI_API_KEY": "${COPILOT_MCP_PIYAPI_API_KEY}",

@@ -85,7 +85,7 @@ npx -y @piyapi/mcp-server --http --host 127.0.0.1                               
 
   - Not yet tried inside ChatGPT or claude.ai themselves.
 
-- **The configs here pin `@piyapi/mcp-server@2.3.1`**, so every app runs the same tested build.
+- **The configs here pin `@piyapi/mcp-server@2.3.2`**, so every app runs the same tested build.
 - **The installer and `--http` need 2.2.0 or later.** 2.2.0 has been `latest` on npm since 2026-11-01, so
   `npx -y @piyapi/mcp-server` gets it; an older cached copy can be refreshed with `npx -y @piyapi/mcp-server@latest`.
 - **This folder is public** at [github.com/Negentro-ai/piyapi-sdks](https://github.com/Negentro-ai/piyapi-sdks/tree/main/integrations),

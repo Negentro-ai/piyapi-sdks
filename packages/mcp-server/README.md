@@ -8,10 +8,10 @@ Technical Specification, Operational Architecture, and Complete User Manual for 
 | Property                     | Value                                          |
 | :--------------------------- | :--------------------------------------------- |
 | Package Name                 | `@piyapi/mcp-server`                           |
-| Specification Version        | `2.3.1`                                        |
-| Protocol Standard            | MCP Version `2024-11-05`                       |
+| Specification Version        | `2.3.2`                                        |
+| Protocol Standard            | MCP `2025-11-25`, `2025-06-18`, `2024-11-05`   |
 | Registered Tool Count        | 63 tools                                       |
-| Connected Resources          | 8 resources (7 static, 1 URI template)         |
+| Connected Resources          | 7 resources and 3 resource templates           |
 | Workflow Prompts             | 7 prompts                                      |
 | Live Verification Status     | 19 of 19 test suites passed against production |
 | Upstream Production Endpoint | `https://api.piyapi.cloud`                     |
@@ -54,7 +54,7 @@ It enables AI assistants to maintain continuous, persistent, bitemporal long-ter
 | Resource / Endpoint Role               | Canonical URL / Protocol URI                                               | Protocol Transport               |
 | :------------------------------------- | :------------------------------------------------------------------------- | :------------------------------- |
 | **Model Context Protocol Standard**    | `https://modelcontextprotocol.io`                                          | Protocol Specification Standard  |
-| **MCP Protocol Specification**         | `https://spec.modelcontextprotocol.io`                                     | Standard Technical Reference     |
+| **MCP Protocol Specification**         | `https://modelcontextprotocol.io/specification`                            | Standard Technical Reference     |
 | **PiyAPI NPM Package Registry**        | `https://www.npmjs.com/package/@piyapi/mcp-server`                         | Package Distribution Repository  |
 | **PiyAPI MCP Source Repository**       | `https://github.com/Negentro-ai/piyapi-sdks/tree/main/packages/mcp-server` | Open-Source Implementation       |
 | **Upstream Production Cloud API**      | `https://api.piyapi.cloud`                                                 | HTTPS (TLS 1.3) REST Gateway     |
@@ -411,7 +411,7 @@ This section provides an operational developer guide for software engineers and 
 
 1. **Key Provisioning**: Obtain your API credential (`sk_live_...`) from your administrative console or deployment configuration.
 2. **Configuration**: Add the MCP server block to your editor configuration file (`.cursor/mcp.json`, `claude_desktop_config.json`, `cline_mcp_settings.json`, or `.windsurf/mcp.json`).
-3. **Handshake**: Restart your IDE or reload the MCP server registry. The assistant will detect 63 tools, 8 resources, and 7 prompts.
+3. **Handshake**: Restart your IDE or reload the MCP server registry. The assistant will detect 63 tools, 7 resources, 3 resource templates and 7 prompts.
 4. **First Store**: Verify persistence: Type _"Remember that our repository requires strict TypeScript ES2022 and all migrations must include automated rollback scripts."_
 5. **Verification**: In a new chat session, ask: _"What rules govern our migrations?"_ The model executes `get_memory_context` and answers from the verified constraint.
 
@@ -718,7 +718,7 @@ When upstream routes return a 404 status code, the client distinguishes between:
 
 ---
 
-## 8. Tool Catalog (53 Tools)
+## 8. Tool Catalog (63 Tools)
 
 ### Category 1: Memory CRUD and Lifecycle (8 tools)
 
@@ -748,7 +748,7 @@ When upstream routes return a 404 status code, the client distinguishes between:
 | `session_propose` | `content` (`text`, `memory`, `body`)                | Submit a candidate fact or correction for inspection prior to permanent persistence.                                            |
 | `session_commit`  | `proposed_facts` (parsed from JSON if needed)       | Atomically commit approved proposed facts from a session into permanent storage.                                                |
 
-### Category 4: Context and Conversations (3 tools)
+### Category 4: Context and Conversations (4 tools)
 
 | Tool                     | Accepted Aliases and Inputs                               | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | :----------------------- | :-------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -827,11 +827,12 @@ Retrieved memories come back as tool results, which the host appends to the conv
 | :---------- | :------------------------------------ | :---------------------------------------------------------------------------------------------------------------------- |
 | `check_phi` | `text` (`content`, `message`, `body`) | Scan text for Protected Health Information and personal data, returning risk level and detected entity classifications. |
 
-### Category 14: Synthesis and Deep Q&A (1 tool)
+### Category 14: Synthesis and Deep Q&A (2 tools)
 
-| Tool         | Accepted Aliases and Inputs                            | Description                                                                                             |
-| :----------- | :----------------------------------------------------- | :------------------------------------------------------------------------------------------------------ |
-| `ask_memory` | `query` (`question`, `prompt`, `message`, `text`, `q`) | Execute multi-hop synthesis queries against stored memories with multi-tier RAG and citation grounding. |
+| Tool                  | Accepted Aliases and Inputs                               | Description                                                                                                                                                       |
+| :-------------------- | :-------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ask_memory`          | `query` (`question`, `prompt`, `message`, `text`, `q`)    | Execute multi-hop synthesis queries against stored memories with multi-tier RAG and citation grounding.                                                           |
+| `check_before_acting` | `statement` (required), `namespace`, `limit`, `use_judge` | Check a proposed action or statement against stored history before acting: returns contradicting or superseded memories with dates and who wrote them. Read-only. |
 
 ### Category 15: Deduplication and Hygiene (1 tool)
 
@@ -878,22 +879,40 @@ Retrieved memories come back as tool results, which the host appends to the conv
 | :----------- | :------------------------------------------------------------- | :-------------------------------------------------------------------------- |
 | `export_all` | `type` (`export_type`, `scope`: "memories", "usage", or "all") | Export complete account data in JSON format for compliance and portability. |
 
+### Category 21: Memory Files (4 tools)
+
+| Tool           | Inputs                                                                  | Description                                                                                        |
+| :------------- | :---------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------- |
+| `files_find`   | `words` (required), `namespace`, `path_prefix`, `any`, `limit`          | Find memory files whose path contains every word. Use it first when a question names a document.   |
+| `files_grep`   | `pattern` (required), `regex`, `case_sensitive`, `path_prefix`, `limit` | Every line containing exact text, with path, line number and context: identifiers, amounts, codes. |
+| `files_read`   | `path` (required), `start_line`, `end_line`, `namespace`                | Read a memory file or a range of its lines, with line numbers.                                     |
+| `files_search` | `q` (required), `path_prefix`, `limit`, `snippets`, `include_content`   | Search memory files by meaning: the best files, each with its best passages and line numbers.      |
+
+### Category 22: Transcripts and Images (2 tools)
+
+| Tool                    | Inputs                                                                                 | Description                                                                                   |
+| :---------------------- | :------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------- |
+| `memory_add_transcript` | `segments` (required), `title`, `started_at`, `speakers`, `namespace`, `external_id`   | Save a meeting, call or voice-note transcript as time-aligned memories that answers can cite. |
+| `memory_add_media`      | `image_base64` (required), `mime_type`, `context`, `title`, `namespace`, `captured_at` | Save a small image (up to 5 MB): PiyAPI reads its text and describes it.                      |
+
 ---
 
-## 9. Connected Resources (8 Resources)
+## 9. Connected Resources (7 Resources and 3 Templates)
 
 Inspect real-time telemetry and state directly via MCP resource URIs:
 
-| Resource URI                  | MIME Type          | Description                                                                                            |
-| :---------------------------- | :----------------- | :----------------------------------------------------------------------------------------------------- |
-| `piyapi://profile/summary`    | `application/json` | Real-time Walking Memory profile covering user personality, tone, goals, and active domains.           |
-| `piyapi://health/cognitive`   | `application/json` | Cognitive health telemetry including Friston Free Energy score, entropy breakdown, and knowledge gaps. |
-| `piyapi://graph/edge-types`   | `application/json` | Active relationship edge types and schema counts in the knowledge graph.                               |
-| `piyapi://documents/stats`    | `application/json` | Document store statistics including total documents, chunks, storage bytes, and status.                |
-| `piyapi://graph/stats`        | `application/json` | Knowledge graph node, entity, and community metrics.                                                   |
-| `piyapi://memories/recent`    | `application/json` | The 10 most recently stored memories in the authenticated tenant scope.                                |
-| `piyapi://usage/dashboard`    | `application/json` | Real-time API usage analytics, monthly quotas, and plan limits.                                        |
-| `piyapi://memory/{memory_id}` | `application/json` | Dynamic URI template to retrieve a specific memory record by its UUID.                                 |
+| Resource URI                         | MIME Type          | Description                                                                                            |
+| :----------------------------------- | :----------------- | :----------------------------------------------------------------------------------------------------- |
+| `piyapi://profile/summary`           | `application/json` | Real-time Walking Memory profile covering user personality, tone, goals, and active domains.           |
+| `piyapi://health/cognitive`          | `application/json` | Cognitive health telemetry including Friston Free Energy score, entropy breakdown, and knowledge gaps. |
+| `piyapi://graph/edge-types`          | `application/json` | Active relationship edge types and schema counts in the knowledge graph.                               |
+| `piyapi://documents/stats`           | `application/json` | Document store statistics including total documents, chunks, storage bytes, and status.                |
+| `piyapi://graph/stats`               | `application/json` | Knowledge graph node, entity, and community metrics.                                                   |
+| `piyapi://memories/recent`           | `application/json` | The 10 most recently stored memories in the authenticated tenant scope.                                |
+| `piyapi://usage/dashboard`           | `application/json` | Real-time API usage analytics, monthly quotas, and plan limits.                                        |
+| `piyapi://memory/{memory_id}`        | `application/json` | Dynamic URI template to retrieve a specific memory record by its UUID.                                 |
+| `piyapi://profile/{namespace}`       | `application/json` | Template: what is known about one end user (namespace), each line with its source memory ids.          |
+| `piyapi://skills/{namespace}/{name}` | `text/markdown`    | Template: a SKILL.md procedure learned from a past agent session and approved by the account owner.    |
 
 ---
 
@@ -913,51 +932,26 @@ Standardized agent prompt templates for high-value cognitive operations:
 
 ## 11. Verification and Test Suite Execution
 
-Every release is tested against production (`https://api.piyapi.cloud` with real data) over real stdio transport.
+`npm test` runs before every publish. `scripts/test-live-stdio-client.cjs` also checks a build over stdio against a live API with a real key.
 
 ### Test Execution Commands
 
 ```bash
-# Unit, schema parity, and SSE transport tests (8 suites)
+# Unit, schema, transport, OAuth, installer and hook tests (21 suites)
 npm test
 
 # Live stdio integration test against production (19 suites)
 node scripts/test-live-stdio-client.cjs
 ```
 
-### Verification Results Log (Version 2.2.0)
+### What the published package serves (checked 2 December 2026, version 2.3.0)
 
 ```
-Test 1: Tool Count and Uniqueness               [PASS] 53 unique tools verified
-Test 2: IDE Schema Parity                       [PASS] All 53 IDE schemas match dist/index.js bit-for-bit
-Test 3: Session Mining and Commit Tools         [PASS] Session mining, propose, and commit schemas verified
-Test 4: Namespace Coverage                      [PASS] Namespace support verified across 11 key analytical endpoints
-Test 5: Input Validation and Error Handling     [PASS] Input validation guards throw informative errors
-Test 6: PiyAPIError Structure and Serialization [PASS] PiyAPIError serializes with complete diagnostic context
-Test 7: MCP Prompts Verification                [PASS] 7 standard AI context prompts verified
-Test 8: HTTP/SSE Transport Protocol Tests       [PASS] /health probe, /sse stream, and endpoint event verified
-
-1. Initializing MCP Session...                  [PASS] Protocol Version 2024-11-05 verified
-2. Listing Tools...                             [PASS] 54 tools returned
-3. Listing Resources...                         [PASS] 7 static resources and 1 template returned
-4. Listing Prompts...                           [PASS] 7 prompts returned
-5. Testing get_user_profile...                  [PASS] Walking memory profile loaded
-6. Testing cognitive_health...                  [PASS] Free Energy = 0, Knowledge Gaps = 20
-7. Testing graph_consolidate...                 [PASS] CLS sleep consolidation pass completed
-8. Testing graph_edge_types...                  [PASS] 33 relationship edge types discovered
-9. Testing Speculative Branch Lifecycle...      [PASS] branch_create -> list -> get -> discard passed
-10. Testing Document Store and Stats...         [PASS] document_stats and list_documents passed
-11. Testing search_memories with coercion...    [PASS] Coerced boolean and string arrays passed
-12. Testing Memory CRUD Lifecycle...            [PASS] store -> get -> update -> delete passed on live memory
-13. Testing export_citations for real memory... [PASS] Citation export passed (408 bytes)
-14. Testing Resource Reads over JSON-RPC...     [PASS] Read profile/summary and health/cognitive passed
-15. Testing Alias Tolerance (search_memories)...[PASS] search_memories(q=...) resolved properly
-16. Testing Alias Tolerance (branch_create)...  [PASS] branch_create(branch_name=..., description=...) resolved
-17. Testing Stringified JSON (batch_create)...  [PASS] batch_create with stringified JSON and text aliases passed
-18. Testing Query Advisory in list_memories...  [PASS] Advisory notice guiding to search_memories returned
-19. Testing Stringified JSON (session_mine)...  [PASS] session_mine with stringified JSON messages passed
-
-ALL 19 ADVANCED PRODUCTION SUITES PASSED CLEANLY WITH REAL DATA
+Protocol versions accepted     2025-11-25, 2025-06-18, 2024-11-05
+Tools                          63 (6 with PIYAPI_MCP_PROFILE=core)
+Prompts                        7
+Resources                      7, plus 3 resource templates
+npm test                       21 suites pass (run by prepublishOnly before every publish)
 ```
 
 ---

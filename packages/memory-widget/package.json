@@ -1,11 +1,24 @@
 {
   "name": "@piyapi/memory-widget",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "<piyapi-memories>: a framework-free web component that lets an app's end users see, search, correct and forget what PiyAPI remembers about them",
+  "type": "commonjs",
   "main": "src/piyapi-memories.js",
   "browser": "src/piyapi-memories.js",
+  "types": "src/piyapi-memories.d.ts",
+  "unpkg": "src/piyapi-memories.js",
+  "jsdelivr": "src/piyapi-memories.js",
+  "exports": {
+    ".": {
+      "types": "./src/piyapi-memories.d.ts",
+      "default": "./src/piyapi-memories.js"
+    },
+    "./src/piyapi-memories.js": "./src/piyapi-memories.js",
+    "./package.json": "./package.json"
+  },
   "files": [
     "src/piyapi-memories.js",
+    "src/piyapi-memories.d.ts",
     "README.md"
   ],
   "sideEffects": true,
