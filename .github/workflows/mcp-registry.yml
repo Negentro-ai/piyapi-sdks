@@ -1,0 +1,37 @@
+# Publishes packages/mcp-server/server.json to the official MCP registry
+# (registry.modelcontextprotocol.io) as io.github.Negentro-ai/piyapi.
+#
+# Run it by hand (Actions > "Publish to the MCP registry" > Run workflow) after the
+# matching @piyapi/mcp-server version is on npm: the registry checks that the npm
+# package's mcpName equals the name in server.json. GitHub Actions OIDC proves the
+# repository belongs to Negentro-ai, so no personal token is needed.
+name: Publish to the MCP registry
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install mcp-publisher v1.8.21 (checksum pinned)
+        run: |
+          curl -fsSL -o mcp-publisher.tar.gz \
+            https://github.com/modelcontextprotocol/registry/releases/download/v1.8.21/mcp-publisher_linux_amd64.tar.gz
+          echo "ca2e5b24e8fc2718be4bb58ab086b39b7d60c79840c24b2057bc3f36d6ab2a59  mcp-publisher.tar.gz" | sha256sum -c -
+          tar -xzf mcp-publisher.tar.gz mcp-publisher
+
+      - name: Validate server.json
+        run: ./mcp-publisher validate packages/mcp-server/server.json
+
+      - name: Log in with GitHub Actions OIDC
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish
+        run: ./mcp-publisher publish packages/mcp-server/server.json
