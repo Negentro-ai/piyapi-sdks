@@ -23,7 +23,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { package: sdk, node: 18 }
+          # The SDK supports Node 18, but its test tooling (vitest 4) needs Node 20+: the Node 18 job builds and
+          # tests on Node 22, then loads and calls the built package on Node 18.
+          - { package: sdk, node: 18, tooling: 22 }
           - { package: sdk, node: 20 }
           - { package: sdk, node: 22 }
           - { package: sdk, node: 24 }
@@ -37,10 +39,10 @@ jobs:
       run:
         working-directory: packages/${{ matrix.package }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: ${{ matrix.node }}
+          node-version: ${{ matrix.tooling || matrix.node }}
       - run: npm ci --no-audit --no-fund
       - name: Type-check
         if: matrix.package != 'mcp-server'
@@ -49,9 +51,35 @@ jobs:
         run: npm run build
       - name: Test
         run: npm test
+      - name: Switch to Node ${{ matrix.node }} for the runtime checks
+        if: matrix.tooling
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
       - name: Check the build has every client method
         if: matrix.package == 'sdk'
-        run: npm run check:dist
+        run: node --version && npm run check:dist
+      - name: Call the built package against a local server
+        if: matrix.package == 'sdk'
+        run: |
+          node -e '
+          const http = require("http");
+          const { PiyAPIClient, AuthenticationError } = require("./dist/index.js");
+          const server = http.createServer((req, res) => {
+            res.writeHead(401, { "content-type": "application/json" });
+            res.end(JSON.stringify({ error: { code: "INVALID_API_KEY", message: "Invalid API key" } }));
+          });
+          server.listen(0, async () => {
+            const client = new PiyAPIClient({ apiKey: "pk_test_invalid", baseUrl: `http://127.0.0.1:${server.address().port}`, maxRetries: 0 });
+            try {
+              await client.memories.create({ content: "x" });
+              console.error("expected a 401"); process.exitCode = 1;
+            } catch (error) {
+              const ok = error instanceof AuthenticationError;
+              console.log(process.version, ok ? "AuthenticationError as expected" : `unexpected ${error && error.name}`);
+              if (!ok) process.exitCode = 1;
+            } finally { server.close(); }
+          });'
       - name: Pack
         run: npm pack --dry-run
 
@@ -62,8 +90,8 @@ jobs:
       run:
         working-directory: packages/memory-widget
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 24
       - name: Script parses
@@ -85,12 +113,15 @@ jobs:
           # langgraph 1.x and llama-index-core 0.14 need Python 3.10+.
           - { package: langgraph-store, python: '3.9' }
           - { package: llamaindex-memory, python: '3.9' }
+          # The newest runner image (Ubuntu 26.04) ships neither 3.8 nor 3.9; Ubuntu 22.04 has both.
+          - python: '3.9'
         include:
-          # piyapi-memory declares Python 3.8; the newest runner images no longer ship it.
           - { package: python-sdk, python: '3.8', os: ubuntu-22.04 }
+          - { package: python-sdk, python: '3.9', os: ubuntu-22.04 }
+          - { package: langchain-adapter, python: '3.9', os: ubuntu-22.04 }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
           allow-prereleases: true
