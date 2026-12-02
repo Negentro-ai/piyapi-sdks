@@ -28,7 +28,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFileSync, spawn } = require('child_process');
 
-const HOOKS_VERSION = '2.3.2';
+const HOOKS_VERSION = '2.4.0';
 const DEFAULT_BASE_URL = 'https://api.piyapi.cloud';
 const SAFE_NAMESPACE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

@@ -3,7 +3,7 @@
   "name": "piyapi-memory",
   "displayName": "PiyAPI Memory",
   "description": "Long-term memory for Antigravity agents through PiyAPI: recall decisions, preferences and project facts across sessions, and save new ones.",
-  "version": "2.3.2",
+  "version": "2.4.0",
   "author": {
     "name": "PiyAPI",
     "url": "https://piyapi.cloud"

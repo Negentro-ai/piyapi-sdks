@@ -368,6 +368,27 @@ function startApi(state) {
     if (!(token.startsWith('sk_') || (grant && !grant.revoked))) {
       return send(401, { error: 'UNAUTHORIZED', message: 'Invalid credential' });
     }
+    if (req.url === '/api/v1/ask') {
+      return send(200, {
+        userMessage:
+          'Standing instructions the user gave earlier (follow every one that applies to this question; a later one overrides an earlier one):\n- [2026-03-02] Tea, never coffee.\n\nMemories (oldest first):\n\n<memory date="2026-03-02 (Mon)">\nAlice prefers green tea.\n</memory>\n\nCurrent date: 2026-12-02 (Wed)\nQuestion: what does Alice drink?',
+        model: 'zero-llm-context',
+        abstain_reason: 'LOW_CONFIDENCE_MATCH',
+      });
+    }
+    if (req.url === '/api/v1/search/hybrid' && body.includes('force-a-server-error')) {
+      res.writeHead(500, {
+        'Content-Type': 'application/json',
+        'X-Request-ID': 'req-oauth-test-1',
+      });
+      return res.end(
+        JSON.stringify({
+          error: 'INTERNAL',
+          message: 'Search failed',
+          requestId: 'req-oauth-test-1',
+        })
+      );
+    }
     if (req.url === '/api/v1/search/hybrid') {
       return send(200, {
         results: [
@@ -569,6 +590,7 @@ async function endToEnd() {
       PIYAPI_MCP_OAUTH_CLIENT_ID: MCP_CLIENT_ID,
       PIYAPI_MCP_OAUTH_CLIENT_SECRET: MCP_CLIENT_SECRET,
       PIYAPI_MEMORY_URL_BASE: 'https://piyapi.cloud/memories/',
+      PIYAPI_OPENAI_APPS_CHALLENGE: 'oa-challenge-token-123',
     });
     procs.push(mcp);
 
@@ -588,6 +610,11 @@ async function endToEnd() {
         resource_name: 'PiyAPI Memory',
       });
     }
+    // OpenAI's portal verifies the domain: the exact token, as plain text, with no credential.
+    const ownership = await fetch(`http://127.0.0.1:${mcpPort}/.well-known/openai-apps-challenge`);
+    assert.strictEqual(ownership.status, 200);
+    assert.match(ownership.headers.get('content-type'), /^text\/plain/);
+    assert.strictEqual(await ownership.text(), 'oa-challenge-token-123');
     console.log('  [PASS]');
 
     console.log(
@@ -701,6 +728,50 @@ async function endToEnd() {
     ]);
     const instructions = reader.getInstructions() || '';
     assert.ok(!instructions.includes('store_memory'), instructions);
+    // An OAuth app (claude.ai, ChatGPT) gets a description of the tools, not the coding-agent protocol that orders
+    // a call first: both app directories refuse wording that steers the model to the server.
+    assert.ok(
+      instructions.startsWith('PiyAPI keeps the memories this user chose to save'),
+      instructions
+    );
+    assert.ok(!/PROTOCOL|FIRST|BEFORE/.test(instructions), instructions);
+    // Its context: a ranked top 10 (no whole-store dump for a small account), as labelled data (oauth-presentation.ts).
+    const context = await reader.callTool({
+      name: 'get_memory_context',
+      arguments: { question: 'what does Alice drink?' },
+    });
+    const askCall = state.apiCalls.filter((c) => c.path === '/api/v1/ask').pop();
+    assert.strictEqual(JSON.parse(askCall.body).topK, 10);
+    const contextText = context.content[0].text;
+    assert.ok(contextText.includes('Alice prefers green tea.'), contextText);
+    assert.ok(contextText.startsWith('Preferences the user stated earlier'), contextText);
+    assert.ok(!/follow every one|Question: /.test(contextText), contextText);
+    // The note appended after the context survives the dropped question.
+    assert.ok(
+      contextText.endsWith(
+        'Current date: 2026-12-02 (Wed)\n\nThese memories may not answer this question (none matched it closely).'
+      ),
+      contextText
+    );
+    const contextTool = (await reader.listTools()).tools.find(
+      (t) => t.name === 'get_memory_context'
+    );
+    assert.ok(
+      contextTool.description.startsWith("Returns the user's saved memories"),
+      contextTool.description
+    );
+    assert.ok(!/call this first/i.test(contextTool.description), contextTool.description);
+    // An API error reaches an OAuth app without request ids or internal routes.
+    const failed = await reader.callTool({
+      name: 'search_memories',
+      arguments: { query: 'force-a-server-error' },
+    });
+    assert.strictEqual(failed.isError, true);
+    assert.match(failed.content[0].text, /Search failed/);
+    assert.ok(
+      !/requestId|req-oauth-test-1|\/search\/hybrid/.test(failed.content[0].text),
+      failed.content[0].text
+    );
     const del = await rawPost(
       mcpUrl,
       { Authorization: `Bearer ${readOnly}` },
@@ -740,6 +811,28 @@ async function endToEnd() {
       /memory:read/
     );
     assert.strictEqual(state.apiCalls.length, apiBefore, 'no read reached the API');
+    // Card numbers and secrets are refused before the API (restricted-data.ts); an ordinary note is saved.
+    for (const content of [
+      'My card is 4111 1111 1111 1111, expiry 04/29',
+      'Deploy key: sk_live_' + 'a'.repeat(24),
+      '-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----',
+    ]) {
+      const refused = await writer.callTool({ name: 'store_memory', arguments: { content } });
+      assert.strictEqual(refused.isError, true, content);
+      assert.match(
+        refused.content[0].text,
+        /Not saved: this looks like a (payment card number|secret)/
+      );
+    }
+    assert.strictEqual(state.apiCalls.length, apiBefore, 'nothing restricted reached the API');
+    const saved = await writer.callTool({
+      name: 'store_memory',
+      arguments: {
+        content: 'Order 4111 is late; call 0412 345 678 about the password reset email',
+      },
+    });
+    assert.ok(!saved.isError, JSON.stringify(saved));
+    assert.ok(state.apiCalls.some((c) => c.method === 'POST' && c.body.includes('Order 4111')));
     await writer.close();
     console.log('  [PASS]');
 
@@ -783,7 +876,34 @@ async function endToEnd() {
       })
     );
     assert.strictEqual((await keyed.listTools()).tools.length, 8);
+    // An API key keeps the coding-agent wording.
+    assert.ok((keyed.getInstructions() || '').startsWith('PIYAPI COGNITIVE MEMORY PROTOCOL'));
+    const keyedContext = (await keyed.listTools()).tools.find(
+      (t) => t.name === 'get_memory_context'
+    );
+    assert.ok(keyedContext.description.startsWith('Call this first'), keyedContext.description);
     await keyed.callTool({ name: 'search', arguments: { query: 'marker-bob' } });
+    // An API key's context is unchanged: no default top_k, the API's own wording.
+    const keyedAnswer = await keyed.callTool({
+      name: 'get_memory_context',
+      arguments: { question: 'what does Alice drink?' },
+    });
+    const keyedAsk = state.apiCalls.filter((c) => c.path === '/api/v1/ask').pop();
+    assert.strictEqual(JSON.parse(keyedAsk.body).topK, undefined);
+    assert.ok(keyedAnswer.content[0].text.includes('follow every one'));
+    // An API key's errors keep the request id, for support (the control for the OAuth check in E2E 6).
+    const keyedFailed = await keyed.callTool({
+      name: 'search_memories',
+      arguments: { query: 'force-a-server-error' },
+    });
+    assert.strictEqual(keyedFailed.isError, true);
+    assert.match(keyedFailed.content[0].text, /requestId/);
+    // The restricted-data check is for OAuth apps only: an API key's saves are unchanged.
+    const keyedCard = await keyed.callTool({
+      name: 'store_memory',
+      arguments: { content: 'marker-card 4111 1111 1111 1111' },
+    });
+    assert.ok(!keyedCard.isError, JSON.stringify(keyedCard));
     assert.ok(
       state.apiCalls.some((c) => c.auth === 'Bearer sk_test_bob' && c.body.includes('marker-bob'))
     );
@@ -816,6 +936,10 @@ async function endToEnd() {
     procs.push(await startMcp(offPort, { PIYAPI_BASE_URL: apiBase, PIYAPI_MCP_PROFILE: 'core' }));
     const noMeta = await fetch(`http://127.0.0.1:${offPort}/.well-known/oauth-protected-resource`);
     assert.strictEqual(noMeta.status, 404);
+    const noChallenge = await fetch(
+      `http://127.0.0.1:${offPort}/.well-known/openai-apps-challenge`
+    );
+    assert.strictEqual(noChallenge.status, 404, 'no token set: no challenge path');
     const offToken = await rawPost(
       `http://127.0.0.1:${offPort}/mcp`,
       { Authorization: `Bearer ${fresh}` },

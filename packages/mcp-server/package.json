@@ -1,6 +1,6 @@
 {
   "name": "@piyapi/mcp-server",
-  "version": "2.3.2",
+  "version": "2.4.0",
   "mcpName": "io.github.Negentro-ai/piyapi",
   "description": "Long-term memory for AI agents over MCP: store, search and answer from each user's memories in Claude Code, Cursor, Codex, Claude Desktop, VS Code and other MCP clients. 63 tools (6 in the core profile), 7 prompts, 7 resources and 3 resource templates; one-command installer for 20 apps.",
   "main": "dist/index.js",
@@ -14,7 +14,7 @@
   "scripts": {
     "build": "tsc && chmod +x dist/index.js",
     "sync-schemas": "node scripts/sync-ide-schemas.cjs",
-    "test": "node scripts/test-agent-purpose.cjs && node scripts/test-end-user.cjs && node scripts/test-retry-policy.cjs && node scripts/test-tool-output.cjs && node scripts/test-mcp-server.cjs && node scripts/test-sse-transport.cjs && node scripts/test-streamable-http.cjs && node scripts/test-oauth.cjs && node scripts/test-research-tools.cjs && node scripts/test-install.cjs && node scripts/test-status.cjs && node scripts/test-processing-client.cjs && node scripts/test-integrations.cjs && node scripts/test-claude-hooks.cjs && node scripts/test-profile-resource.cjs && node scripts/test-skills.cjs && node scripts/test-resource-subscriptions.cjs && node scripts/test-media-tools.cjs && node scripts/test-file-tools.cjs && node scripts/test-check-tool.cjs && node scripts/test-record-refs.cjs",
+    "test": "node scripts/test-agent-purpose.cjs && node scripts/test-end-user.cjs && node scripts/test-provider-key.cjs && node scripts/test-retry-policy.cjs && node scripts/test-tool-output.cjs && node scripts/test-mcp-server.cjs && node scripts/test-sse-transport.cjs && node scripts/test-streamable-http.cjs && node scripts/test-oauth.cjs && node scripts/test-oauth-presentation.cjs && node scripts/test-research-tools.cjs && node scripts/test-install.cjs && node scripts/test-status.cjs && node scripts/test-processing-client.cjs && node scripts/test-integrations.cjs && node scripts/test-claude-hooks.cjs && node scripts/test-profile-resource.cjs && node scripts/test-skills.cjs && node scripts/test-resource-subscriptions.cjs && node scripts/test-media-tools.cjs && node scripts/test-file-tools.cjs && node scripts/test-check-tool.cjs && node scripts/test-record-refs.cjs",
     "test:oauth": "node scripts/test-oauth.cjs",
     "test:hooks": "node scripts/test-claude-hooks.cjs",
     "test:sse": "node scripts/test-sse-transport.cjs",

@@ -318,6 +318,22 @@ not in memory, and also 1 of 130 whose answer is ("Which gym do I go to?" over "
 the context away on it. Only `abstained` (no memory came back) means nothing matched. Answers, `context_mode="full"`
 and older servers send none of these fields.
 
+## Answers with your own model key
+
+`ask()` takes your own provider key for one request, on both clients. The server does not store it.
+
+```python
+import os
+
+result = client.ask(
+    "Where did I stay in Lisbon?",
+    provider_key=os.environ["OPENAI_API_KEY"],  # OpenAI, Anthropic, Gemini, Groq, Cerebras, Mistral, xAI...
+    model="gpt-5-mini",  # a model your provider serves; left out, that provider's default where the server knows one
+)
+```
+
+`provider` names the provider when the key's prefix does not, and `base_url` points at an OpenAI-compatible endpoint of your own. If the provider refuses the key, the model or the request, the call raises with `LLM_PROVIDER_REJECTED` (HTTP 401, 400 or 402) and no answer is generated on the platform's model in its place. With `return_context_only=True` no model is called and none of this is needed.
+
 ## Streamed answers
 
 `ask_stream` sends the question to `POST /api/v1/ask/stream` and yields the answer as the server writes it: `status`

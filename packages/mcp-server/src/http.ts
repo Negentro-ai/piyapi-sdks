@@ -64,6 +64,8 @@ export interface HttpServerOptions {
   oauth?: OAuthConfig | null;
   /** The scope a tool needs from an OAuth caller, or null when OAuth callers never get it. */
   requiredScope?: (toolName: string) => string | null;
+  /** OpenAI's domain-verification token (PIYAPI_OPENAI_APPS_CHALLENGE), read at request time; unset: no such path. */
+  openaiAppsChallenge?: () => string | undefined;
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost', '[::1]']);
@@ -494,6 +496,22 @@ export async function startHttpServer(options: HttpServerOptions): Promise<http.
           return;
         }
         await withApiKey(session.key, () => session.transport.handlePostMessage(req, res));
+        return;
+      }
+
+      // OpenAI's plugin portal verifies the MCP server's domain by fetching this path, which must return "only the
+      // exact token" as plain text (developers.openai.com/apps-sdk/deploy/submission). Served only while it is set.
+      const challenge = options.openaiAppsChallenge?.()?.trim();
+      if (
+        challenge &&
+        url.pathname === '/.well-known/openai-apps-challenge' &&
+        (req.method === 'GET' || req.method === 'HEAD')
+      ) {
+        res.writeHead(200, {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        res.end(req.method === 'HEAD' ? undefined : challenge);
         return;
       }
 

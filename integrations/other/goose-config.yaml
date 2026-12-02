@@ -8,7 +8,7 @@ extensions:
     cmd: npx
     args:
       - "-y"
-      - "@piyapi/mcp-server@2.3.2"
+      - "@piyapi/mcp-server@2.4.0"
     envs:
       PIYAPI_API_KEY: "YOUR_PIYAPI_API_KEY"
       PIYAPI_MCP_PROFILE: core

@@ -1,6 +1,6 @@
 {
   "name": "@piyapi/sdk",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "Official TypeScript SDK for the PiyAPI Memory API",
   "main": "dist/index.js",
   "type": "commonjs",

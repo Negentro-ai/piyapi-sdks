@@ -2,7 +2,31 @@
 
 Every published version of the PiyAPI client libraries, newest first. Dates are publication dates on npm or PyPI.
 
-## 2 December 2026: patch releases
+## 2 December 2026: your own model key on ask(), and the MCP server for Claude and ChatGPT apps
+
+| Package | Version |
+| --- | --- |
+| `@piyapi/sdk` | 1.2.0 |
+| `@piyapi/mcp-server` | 2.4.0 |
+| `piyapi-memory` | 0.4.0 |
+
+- **`@piyapi/sdk`:** `ask()` and `askStream()` take `providerKey`, `provider`, `baseUrl` and `model`. The answer is
+  then written by that provider and billed to that key. A key the provider refuses comes back as an error (401, or
+  400 with the provider's own words), never as an answer from PiyAPI's model. Without `model`, the server picks a model
+  that provider serves (`gpt-5-mini` for OpenAI keys).
+- **`piyapi-memory`:** the same options on `ask()` of both clients: `provider_key`, `provider`, `base_url`, `model`.
+- **`@piyapi/mcp-server`:**
+  - `PIYAPI_PROVIDER_KEY` (with `PIYAPI_PROVIDER`, `PIYAPI_PROVIDER_BASE_URL`, `PIYAPI_MODEL`) answers `ask_memory`
+    with the install's own model key. HTTP callers that bring their own PiyAPI key never get it.
+  - Read-only tools, `search` and `fetch` included, state `destructiveHint: false`. A missing hint means "destructive"
+    in MCP.
+  - **Apps signed in with OAuth** (claude.ai, ChatGPT), which use the hosted server:
+    - instructions and tool wording say what each tool does, and saves happen only when the user asks;
+    - `get_memory_context` returns the top 10 ranked memories unless `top_k` says otherwise, as labelled data;
+    - saves carrying a payment card number, a private key or a vendor API key are refused;
+    - errors leave out request ids and routes.
+
+    API-key callers are unchanged.
 
 | Package | Version |
 | --- | --- |

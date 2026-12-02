@@ -8,7 +8,7 @@ Technical Specification, Operational Architecture, and Complete User Manual for 
 | Property                     | Value                                          |
 | :--------------------------- | :--------------------------------------------- |
 | Package Name                 | `@piyapi/mcp-server`                           |
-| Specification Version        | `2.3.2`                                        |
+| Specification Version        | `2.4.0`                                        |
 | Protocol Standard            | MCP `2025-11-25`, `2025-06-18`, `2024-11-05`   |
 | Registered Tool Count        | 63 tools                                       |
 | Connected Resources          | 7 resources and 3 resource templates           |
@@ -264,14 +264,15 @@ npm test
 
 ## 4. Environment Variables
 
-| Variable                 | Requirement | Default Value              | Description                                                                     |
-| :----------------------- | :---------: | :------------------------- | :------------------------------------------------------------------------------ |
-| `PIYAPI_API_KEY`         |  Mandatory  | None                       | PiyAPI authentication credential (`sk_live_...` or `sk_test_...`)               |
-| `PIYAPI_BASE_URL`        |  Optional   | `https://api.piyapi.cloud` | Upstream REST API base URL                                                      |
-| `PIYAPI_TIMEOUT_MS`      |  Optional   | `30000`                    | Fallback timeout in milliseconds                                                |
-| `PIYAPI_MCP_PURPOSE`     |  Optional   | unset                      | `agent`: agent context on every `get_memory_context` call                       |
-| `PIYAPI_MCP_END_USER_ID` |  Optional   | unset                      | The person this install serves, in a namespace several people share (see below) |
-| `MCP_PORT`               |  Optional   | `3001`                     | Port number to activate HTTP/SSE transport mode                                 |
+| Variable                 | Requirement | Default Value              | Description                                                                                                                                                                                                          |
+| :----------------------- | :---------: | :------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PIYAPI_API_KEY`         |  Mandatory  | None                       | PiyAPI authentication credential (`sk_live_...` or `sk_test_...`)                                                                                                                                                    |
+| `PIYAPI_BASE_URL`        |  Optional   | `https://api.piyapi.cloud` | Upstream REST API base URL                                                                                                                                                                                           |
+| `PIYAPI_TIMEOUT_MS`      |  Optional   | `30000`                    | Fallback timeout in milliseconds                                                                                                                                                                                     |
+| `PIYAPI_MCP_PURPOSE`     |  Optional   | unset                      | `agent`: agent context on every `get_memory_context` call                                                                                                                                                            |
+| `PIYAPI_MCP_END_USER_ID` |  Optional   | unset                      | The person this install serves, in a namespace several people share (see below)                                                                                                                                      |
+| `PIYAPI_PROVIDER_KEY`    |  Optional   | unset                      | Your own model provider key: `ask_memory` is answered by that provider, billed to that key (with `PIYAPI_PROVIDER`, `PIYAPI_PROVIDER_BASE_URL`, `PIYAPI_MODEL`). This install's own key only, never for HTTP callers |
+| `MCP_PORT`               |  Optional   | `3001`                     | Port number to activate HTTP/SSE transport mode                                                                                                                                                                      |
 
 ### Shared namespaces: `end_user_id`
 

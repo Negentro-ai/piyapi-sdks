@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "piyapi-memory",
   "display_name": "PiyAPI Memory",
-  "version": "2.3.2",
+  "version": "2.4.0",
   "description": "Long-term memory for Claude: recall and save facts, preferences and decisions across chats.",
   "long_description": "Connects Claude Desktop to PiyAPI, a memory API for AI agents. Claude recalls what you told it before (people, projects, preferences, decisions) and saves what lasts. Your key is stored in the system keychain.",
   "author": {

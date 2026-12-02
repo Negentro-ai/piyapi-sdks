@@ -1239,6 +1239,10 @@ class PiyAPIClient:
         end_user_id: Optional[str] = None,
         ref: Optional[Dict[str, str]] = None,
         refs_any: Optional[List[Dict[str, Any]]] = None,
+        provider_key: Optional[str] = None,
+        provider: Optional[str] = None,
+        base_url: Optional[str] = None,
+        model: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Ask a question over your memories using RAG.
@@ -1281,6 +1285,16 @@ class PiyAPIClient:
                 optional. Lean and deep contexts only: context_mode="full" with ref is refused.
             refs_any: Several records: memories that reference at least one of them (1-50, each like ref; entries
                 from list_record_refs work as they are). With ref, both hold. Servers from 2026-11-28.
+            provider_key: Answer with your own model provider key (bring your own key): an OpenAI, Anthropic,
+                Gemini, Groq, Cerebras, Mistral, DeepSeek, OpenRouter, xAI... key. Used for this request only;
+                the server does not store it. If the provider refuses the key, the model or the request, the
+                call fails with LLM_PROVIDER_REJECTED (HTTP 401, 400 or 402): no answer is generated on the
+                platform's model in its place. Not needed with return_context_only, which calls no model.
+            provider: The provider of provider_key when its prefix does not say ("openai", "anthropic",
+                "gemini", "groq", "xai", ...).
+            base_url: An OpenAI-compatible endpoint of your own for provider_key (https).
+            model: The model that answers. With provider_key, name one your provider serves; left out, the
+                server uses that provider's default where it knows one.
             extra: Further /ask fields, sent as given (e.g. {"tags": [...]}).
 
         Returns:
@@ -1335,6 +1349,16 @@ class PiyAPIClient:
             data["ref"] = ref_filter(ref)
         if refs_any is not None:
             data["refs_any"] = refs_any_filter(refs_any)
+        # The caller's own model provider key and model, as the server reads them (providerKey, provider, baseUrl,
+        # model). An answer is never resent, so the key is sent once.
+        for field, value in (
+            ("providerKey", provider_key),
+            ("provider", provider),
+            ("baseUrl", base_url),
+            ("model", model),
+        ):
+            if value:
+                data[field] = value
         if extra:
             data.update(extra)
         # purpose "agent" (named or in extra; the server also accepts "Agent" or " AGENT ", so match it

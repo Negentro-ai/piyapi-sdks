@@ -21,6 +21,7 @@ const DEFAULT_MEMORY_URL_BASE = 'https://piyapi.cloud/memories/';
 const annotations = (title: string) => ({
   title,
   readOnlyHint: true,
+  destructiveHint: false,
   openWorldHint: false,
 });
 
@@ -54,7 +55,7 @@ export const RESEARCH_TOOLS = [
       },
       required: ['results'],
     },
-    annotations: annotations('Search memories'),
+    annotations: annotations('Find memories (ids for fetch)'),
   },
   {
     name: 'fetch',
@@ -78,7 +79,7 @@ export const RESEARCH_TOOLS = [
       },
       required: ['id', 'title', 'text', 'url'],
     },
-    annotations: annotations('Fetch a memory'),
+    annotations: annotations('Open a memory by id'),
   },
 ];
 

@@ -217,6 +217,34 @@ export function currentClient(): string | undefined {
   return clientIdentity.getStore()?.client;
 }
 
+/**
+ * The install's own model provider key for answers (PIYAPI_PROVIDER_KEY, with PIYAPI_PROVIDER, PIYAPI_PROVIDER_BASE_URL
+ * and PIYAPI_MODEL), as the /ask body fields providerKey, provider, baseUrl and model: ask_memory is then answered by
+ * that provider, billed to that key, instead of the account's stored key or the platform's model. The server uses the
+ * key for that one request and does not store it.
+ *
+ * Only for the process's own PiyAPI key (stdio, one person's install). Over HTTP every caller brings its own PiyAPI
+ * key (withApiKey), and the operator's provider key must never answer for them: nothing is added then.
+ */
+export function ownProviderKeyFields(): Record<string, string> {
+  if (callerKey.getStore()) {
+    return {};
+  }
+  const fields: Record<string, string> = {};
+  const set = (field: string, env: string): void => {
+    const v = process.env[env]?.trim();
+    if (v) fields[field] = v;
+  };
+  set('providerKey', 'PIYAPI_PROVIDER_KEY');
+  if (!fields.providerKey) {
+    return {};
+  }
+  set('provider', 'PIYAPI_PROVIDER');
+  set('baseUrl', 'PIYAPI_PROVIDER_BASE_URL');
+  set('model', 'PIYAPI_MODEL');
+  return fields;
+}
+
 export function getConfig(): PiyAPIConfig {
   const scoped = callerKey.getStore()?.apiKey;
   if (scoped) {

@@ -1,6 +1,6 @@
 {
   "name": "piyapi-memory",
-  "version": "2.3.2",
+  "version": "2.4.0",
   "description": "Long-term memory for Gemini CLI through PiyAPI.",
   "contextFileName": "GEMINI.md",
   "mcpServers": {
@@ -8,7 +8,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "@piyapi/mcp-server@2.3.2"
+        "@piyapi/mcp-server@2.4.0"
       ],
       "env": {
         "PIYAPI_API_KEY": "$PIYAPI_API_KEY",

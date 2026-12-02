@@ -1232,6 +1232,24 @@ export interface AskOptions {
    * `end_user_id` are given to the reader marked as another person's words. See "Shared namespaces" in the README.
    */
   endUserId?: string;
+  /**
+   * Answer with your own model provider key (bring your own key): an OpenAI, Anthropic, Gemini, Groq, Cerebras,
+   * Mistral, DeepSeek, OpenRouter, xAI... key. Used for this request only; the server does not store it. The
+   * provider is read from the key's prefix; name it in `provider` when the prefix does not say. If the provider
+   * refuses the key, the model or the request, the call fails with `LLM_PROVIDER_REJECTED` (HTTP 401, 400 or 402):
+   * no answer is generated on the platform's model in its place. Not needed with `returnContextOnly`, which calls
+   * no model.
+   */
+  providerKey?: string;
+  /** The provider of `providerKey` when its prefix does not say: 'openai', 'anthropic', 'gemini', 'groq', 'xai'... */
+  provider?: string;
+  /** An OpenAI-compatible endpoint of your own for `providerKey` (https; private addresses are refused) */
+  baseUrl?: string;
+  /**
+   * The model that answers. With `providerKey`, name one your provider serves; left out, the server uses that
+   * provider's default where it knows one (OpenAI, Anthropic, Gemini, Groq, Cerebras, Mistral, DeepSeek...).
+   */
+  model?: string;
   /** Request timeout in ms (default 120000 for answers; the client's timeout for context only) */
   timeout?: number;
 
