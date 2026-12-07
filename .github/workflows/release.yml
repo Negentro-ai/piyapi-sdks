@@ -27,6 +27,10 @@ on:
           - langchain-adapter
           - langgraph-store
           - llamaindex-memory
+      dry_run:
+        description: Dry run (build, test and check trusted publishing; publish nothing)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -60,8 +64,12 @@ jobs:
           name=$(node -p "require('./package.json').name")
           version=$(node -p "require('./package.json').version")
           if [ "$(npm view "$name@$version" version 2>/dev/null)" = "$version" ]; then
-            echo "::error::$name@$version is already on npm; bump the version first"
-            exit 1
+            if [ "${{ inputs.dry_run }}" = "true" ]; then
+              echo "::warning::$name@$version is already on npm (dry run: nothing is published)"
+            else
+              echo "::error::$name@$version is already on npm; bump the version first"
+              exit 1
+            fi
           fi
           echo "name=$name" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -83,8 +91,13 @@ jobs:
           echo "Files changed since the published version:"
           diff -rq /tmp/compare/old/package /tmp/compare/new/package || true
       - name: Publish
+        if: ${{ !inputs.dry_run }}
         run: npm publish --access public --provenance
+      - name: Dry run (what npm would publish)
+        if: ${{ inputs.dry_run }}
+        run: npm publish --dry-run --access public
       - name: Tag and GitHub release
+        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -114,8 +127,12 @@ jobs:
           name=$(python -c "import tomllib; print(tomllib.load(open('packages/${{ inputs.package }}/pyproject.toml','rb'))['project']['name'])")
           version=$(python -c "import tomllib; print(tomllib.load(open('packages/${{ inputs.package }}/pyproject.toml','rb'))['project']['version'])")
           if curl -fs "https://pypi.org/pypi/$name/$version/json" >/dev/null; then
-            echo "::error::$name $version is already on PyPI; bump the version first"
-            exit 1
+            if [ "${{ inputs.dry_run }}" = "true" ]; then
+              echo "::warning::$name $version is already on PyPI (dry run: nothing is uploaded)"
+            else
+              echo "::error::$name $version is already on PyPI; bump the version first"
+              exit 1
+            fi
           fi
           echo "name=$name" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -124,8 +141,41 @@ jobs:
           if [ "${{ inputs.package }}" != "python-sdk" ]; then pip install ./packages/python-sdk; fi
           pip install "$(ls dist/*.whl)[dev]"
           cd "packages/${{ inputs.package }}" && python -m pytest -q -p no:cacheprovider
+      - name: Check trusted publishing (dry run, nothing is uploaded)
+        if: ${{ inputs.dry_run }}
+        # Exchanges this job's GitHub OIDC token at PyPI, the step a real upload starts with, and prints the claims
+        # PyPI matches on (repository, owner, owner id, workflow file, environment). PyPI answers 422
+        # invalid-publisher when no project has a publisher with exactly those values. On success PyPI issues a
+        # short-lived upload token, which this step never prints and throws away.
+        run: |
+          aud=$(curl -fsS https://pypi.org/_/oidc/audience | python -c 'import json,sys; print(json.load(sys.stdin)["audience"])')
+          OIDC_TOKEN=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$aud" | python -c 'import json,sys; print(json.load(sys.stdin)["value"])')
+          echo "::add-mask::$OIDC_TOKEN"
+          export OIDC_TOKEN
+          python - <<'PY'
+          import base64, json, os, sys, urllib.error, urllib.request
+          token = os.environ["OIDC_TOKEN"]
+          part = token.split(".")[1]
+          claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+          print("Claims PyPI matches on (they must equal the publisher's fields exactly; environment ignores case):")
+          for key in ("repository", "repository_owner", "repository_owner_id", "job_workflow_ref", "environment"):
+              print(f"  {key}: {claims.get(key)}")
+          request = urllib.request.Request(
+              "https://pypi.org/_/oidc/mint-token",
+              data=json.dumps({"token": token}).encode(),
+              headers={"Content-Type": "application/json"},
+          )
+          try:
+              with urllib.request.urlopen(request) as response:
+                  json.load(response)
+          except urllib.error.HTTPError as error:
+              print(f"::error::PyPI refused the token (HTTP {error.code}): {error.read().decode()[:600]}")
+              sys.exit(1)
+          print("PyPI accepted the token: a trusted publisher matches this repository, workflow and environment.")
+          PY
       - name: Publish
         id: pypa
+        if: ${{ !inputs.dry_run }}
         # Runs as a container pulled from ghcr.io. On 2 December 2026 that pull failed twice (EOF) during a GitHub
         # Actions outage, before any upload, while the npm jobs ran fine. A failure here falls through to uv below.
         continue-on-error: true
@@ -133,7 +183,7 @@ jobs:
         with:
           packages-dir: dist/
       - name: Publish with uv (when the step above failed)
-        if: steps.pypa.outcome == 'failure'
+        if: ${{ !inputs.dry_run && steps.pypa.outcome == 'failure' }}
         # uv does trusted publishing itself (GitHub OIDC, no token) and needs no container. --check-url skips a file
         # PyPI already has, in case the step above uploaded part of the build before it failed. No PEP 740
         # attestations on this path.
@@ -141,6 +191,7 @@ jobs:
           python -m pip install "uv==0.13.9"
           uv publish --trusted-publishing always --check-url https://pypi.org/simple/ dist/*
       - name: Tag and GitHub release
+        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

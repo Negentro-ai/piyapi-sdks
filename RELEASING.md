@@ -37,6 +37,9 @@ by hand (see below): PyPI refused the workflow's token.
 3. Actions > **Release a package** > Run workflow, and pick the package. The workflow refuses a version the registry
    already has, builds and tests it, shows which files changed since the published version, and waits in the
    `release` environment for an owner's approval. Approve it under the run's "Review deployments".
+   Tick **Dry run** to do all of that and publish nothing: npm shows what it would publish, and PyPI is asked to
+   accept the job's identity (the trusted-publishing check a real upload starts with), so a setup problem shows up
+   before a release depends on it. A dry run of a version the registry already has only warns.
 4. It then publishes with trusted publishing (no token; npm adds a provenance statement), tags
    `<package>-v<version>` and creates the GitHub release.
 5. For `@piyapi/mcp-server`, once npm serves the new version, run **Publish to the MCP registry** too
@@ -55,12 +58,24 @@ npm can also do it from the command line, one two-factor approval per package (d
 `npm trust github @piyapi/<package> --file release.yml --repo Negentro-ai/piyapi-sdks --env release --allow-publish`.
 `npm trust list @piyapi/<package>` shows the result. PyPI has no command for it.
 
-**PyPI does not accept this repository's tokens yet.** The publishers above are set up correctly, but GitHub gives this
-repository (created 2 December 2026) immutable OIDC subjects, `repo:Negentro-ai@323351984/piyapi-sdks@1480393494:…`,
-and PyPI answers `invalid-publisher` ("valid token, but no corresponding publisher"). Setting
-`use_immutable_subject=false` on the repository is accepted by the API and has no effect. npm and the MCP registry
-accept the same tokens. Until PyPI matches these subjects, release the Python packages by hand, as below, with a token
-scoped to the one project.
+**PyPI refused this repository's token on 2 December 2026** (`invalid-publisher`, "valid token, but no corresponding
+publisher", run 46941661266). The cause is not GitHub's immutable subject
+(`repo:Negentro-ai@323351984/piyapi-sdks@1480393494:…`): PyPI stopped checking `sub` for GitHub publishers
+(pypi/warehouse#19422; `sub` is in `__unchecked_claims__` in `warehouse/oidc/models/github.py`). PyPI finds the
+publisher by exact, case-sensitive equality on four fields, then the environment ignoring case:
+
+| PyPI field | Must equal (the token's claim) |
+| --- | --- |
+| Owner | `Negentro-ai` (owner id `323351984`) |
+| Repository name | `piyapi-sdks` |
+| Workflow name | `release.yml` |
+| Environment name | `release` |
+
+The token carried exactly these values, so on that day no PyPI project had a publisher with all four. Open each
+project's Settings > Publishing (piyapi-memory, piyapi-langchain, piyapi-langgraph, piyapi-llamaindex), compare every
+character, remove any entry that differs and add it again, then run **Release a package** with **Dry run** ticked
+for `python-sdk`: it prints the claims and PyPI's answer. Until a dry run passes, release the Python packages by hand,
+as below, with a token scoped to the one project.
 
 ### Publishing by hand (fallback)
 
