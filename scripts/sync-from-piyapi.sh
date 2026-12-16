@@ -42,3 +42,17 @@ done
 short=$(git -C "$src" rev-parse --short "$commit")
 echo "Synced ${#paths[@]} folders from PiyAPI $short."
 git -C "$mirror" status --short -- packages integrations
+
+# Root manifests (16 Dec 2026). Some directories only look at a repository's root:
+#   - Gemini CLI's gallery (geminicli.com/extensions) indexes repos with the `gemini-cli-extension` topic and a
+#     gemini-extension.json at the ROOT; `gemini extensions install https://github.com/Negentro-ai/piyapi-sdks` too.
+#   - `/plugin marketplace add Negentro-ai/piyapi-sdks` in Claude Code reads .claude-plugin/marketplace.json at the root.
+# They are copies of the generated files under integrations/, rewritten for the root, so they never drift.
+cp "$mirror/integrations/gemini-cli/piyapi-memory/gemini-extension.json" "$mirror/gemini-extension.json"
+cp "$mirror/integrations/gemini-cli/piyapi-memory/GEMINI.md" "$mirror/GEMINI.md"
+mkdir -p "$mirror/.claude-plugin"
+sed 's#"source": "\./claude-code"#"source": "./integrations/claude-code"#' \
+  "$mirror/integrations/.claude-plugin/marketplace.json" > "$mirror/.claude-plugin/marketplace.json"
+grep -q '"source": "./integrations/claude-code"' "$mirror/.claude-plugin/marketplace.json" \
+  || { echo "root marketplace.json: plugin source not rewritten"; exit 1; }
+git -C "$mirror" status --short -- gemini-extension.json GEMINI.md .claude-plugin
