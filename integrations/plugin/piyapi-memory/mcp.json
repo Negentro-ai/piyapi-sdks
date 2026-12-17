@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "piyapi": {
+      "url": "https://mcp.piyapi.cloud/mcp"
+    }
+  }
+}

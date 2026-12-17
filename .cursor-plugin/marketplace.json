@@ -1,0 +1,19 @@
+{
+  "name": "piyapi",
+  "owner": {
+    "name": "PiyAPI"
+  },
+  "metadata": {
+    "description": "PiyAPI plugins: long-term memory for agents."
+  },
+  "plugins": [
+    {
+      "name": "piyapi-memory",
+      "source": "integrations/plugin/piyapi-memory",
+      "description": "Long-term memory for agents",
+      "version": "2.4.0",
+      "homepage": "https://piyapi.cloud",
+      "license": "MIT"
+    }
+  ]
+}

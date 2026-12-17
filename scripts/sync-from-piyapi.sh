@@ -55,4 +55,15 @@ sed 's#"source": "\./claude-code"#"source": "./integrations/claude-code"#' \
   "$mirror/integrations/.claude-plugin/marketplace.json" > "$mirror/.claude-plugin/marketplace.json"
 grep -q '"source": "./integrations/claude-code"' "$mirror/.claude-plugin/marketplace.json" \
   || { echo "root marketplace.json: plugin source not rewritten"; exit 1; }
-git -C "$mirror" status --short -- gemini-extension.json GEMINI.md .claude-plugin
+# Cursor (Grok Build) and Codex read their marketplaces at the root too: .cursor-plugin/marketplace.json and
+# .agents/plugins/marketplace.json, rewritten so the plugin source points into integrations/.
+mkdir -p "$mirror/.cursor-plugin" "$mirror/.agents/plugins"
+sed 's#"source": "plugin/piyapi-memory"#"source": "integrations/plugin/piyapi-memory"#' \
+  "$mirror/integrations/.cursor-plugin/marketplace.json" > "$mirror/.cursor-plugin/marketplace.json"
+sed 's#"path": "\./plugin/piyapi-memory"#"path": "./integrations/plugin/piyapi-memory"#' \
+  "$mirror/integrations/.agents/plugins/marketplace.json" > "$mirror/.agents/plugins/marketplace.json"
+grep -q '"integrations/plugin/piyapi-memory"' "$mirror/.cursor-plugin/marketplace.json" \
+  || { echo "root .cursor-plugin/marketplace.json: plugin source not rewritten"; exit 1; }
+grep -q '"./integrations/plugin/piyapi-memory"' "$mirror/.agents/plugins/marketplace.json" \
+  || { echo "root .agents/plugins/marketplace.json: plugin path not rewritten"; exit 1; }
+git -C "$mirror" status --short -- gemini-extension.json GEMINI.md .claude-plugin .cursor-plugin .agents
