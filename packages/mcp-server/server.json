@@ -8,7 +8,7 @@
     "source": "github",
     "subfolder": "packages/mcp-server"
   },
-  "version": "2.4.0",
+  "version": "2.4.1",
   "websiteUrl": "https://www.negentro.tech",
   "packages": [
     {
@@ -24,6 +24,20 @@
           "name": "PIYAPI_API_KEY",
           "description": "Your PiyAPI API key (free at https://piyapi.cloud).",
           "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.piyapi.cloud/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Optional: 'Bearer <your PiyAPI API key>' (free at https://piyapi.cloud). Clients that support MCP OAuth sign in instead and need no header.",
+          "isRequired": false,
           "isSecret": true
         }
       ]
