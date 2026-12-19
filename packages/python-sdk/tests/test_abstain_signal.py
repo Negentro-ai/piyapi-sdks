@@ -9,6 +9,7 @@ no network.
 import asyncio
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -178,7 +179,8 @@ def test_the_types_name_the_fields_the_server_sends():
         "scored_by",
         "answer_slot",  # optional: set only when a missing person or kind of value made abstain true (3 Dec 2026)
     }
-    assert LeanRelevance.__optional_keys__ == frozenset({"answer_slot"})
+    if sys.version_info >= (3, 9):  # typing.TypedDict has no __optional_keys__ on 3.8
+        assert LeanRelevance.__optional_keys__ == frozenset({"answer_slot"})
     # The server's own field names (relevanceFields in leanRelevance.ts), when the repository is next to the package.
     repo = Path(__file__).resolve().parents[3]
     source = repo / "src" / "services" / "retrieval" / "leanRelevance.ts"
