@@ -30,17 +30,10 @@
  */
 import { PiyAPIClient } from './client';
 import { resolveEndUserId } from './endUserId';
-import {
-  NetworkError,
-  PiyAPIError,
-  RateLimitError,
-  RequestAbortedError,
-  ServiceBusyError,
-  TimeoutError,
-  isUsageLimit,
-} from './errors';
+import { NetworkError, PiyAPIError, RequestAbortedError, TimeoutError } from './errors';
 import type { HttpClient } from './http-client';
 import { anySignal } from './http-client';
+import type { ResendPlan } from './resendPlan';
 import type { AskOptions, AskResponse } from './types';
 import { CLIENT_NAME, VERSION } from './version';
 
@@ -311,11 +304,10 @@ interface HttpInternals {
   apiKey: string;
   baseUrl: string;
   timeout: number;
-  maxRetries: number;
-  retryDelay: number;
   customHeaders: Record<string, string>;
   signal?: AbortSignal;
   endUserId?: string;
+  resendPlan(): ResendPlan;
   handleResponse<T>(response: Response, abortError?: () => PiyAPIError | null): Promise<T>;
 }
 
@@ -323,7 +315,6 @@ const httpOf = (client: PiyAPIClient): HttpInternals =>
   (client as unknown as { http: HttpClient }).http as unknown as HttpInternals;
 
 const DEFAULT_IDLE_TIMEOUT_MS = 120_000;
-const MAX_RETRY_AFTER_MS = 30_000;
 /** Turns of history the server reads, and its limit on one turn (as ask()). */
 const HISTORY_TURNS = 6;
 const TURN_CHARS = 4000;
@@ -406,35 +397,6 @@ export function askStreamBody(
 
 /** Why the shared controller aborted. */
 type StopReason = 'user' | 'timeout' | 'idle' | 'closed';
-
-function backoff(http: HttpInternals, attempt: number): number {
-  const base = (http.retryDelay || 1000) * Math.pow(2, attempt);
-  return Math.min(base + Math.random() * 0.3 * base, 30_000);
-}
-
-/**
- * Milliseconds to wait before resending a refusal that ran nothing, else null.
- * @param http The client's settings
- * @param error The refusal
- * @param attempt Attempts so far, from 0
- */
-function preStreamRetryDelay(http: HttpInternals, error: unknown, attempt: number): number | null {
-  if (error instanceof PiyAPIError && isUsageLimit(error)) {
-    return null;
-  }
-  if (error instanceof RateLimitError) {
-    const ms = error.retryAfter * 1000;
-    return ms <= MAX_RETRY_AFTER_MS ? ms : null;
-  }
-  if (error instanceof ServiceBusyError) {
-    const ms = error.retryAfter > 0 ? error.retryAfter * 1000 : backoff(http, attempt);
-    return ms <= MAX_RETRY_AFTER_MS ? ms : null;
-  }
-  if (error instanceof NetworkError && error.details?.connectFailed === true) {
-    return backoff(http, attempt);
-  }
-  return null;
-}
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -606,7 +568,8 @@ async function* streamEvents(
   try {
     // 1. Open the stream, resending only a refusal that ran nothing.
     let response: Response;
-    for (let attempt = 0; ; attempt++) {
+    const plan = http.resendPlan();
+    for (;;) {
       const startTimer = setTimeout(() => halt('timeout'), startTimeout);
       try {
         try {
@@ -643,11 +606,12 @@ async function* streamEvents(
         if (error instanceof RequestAbortedError || error instanceof TimeoutError) {
           throw error;
         }
-        const delay =
-          attempt < (http.maxRetries ?? 3) ? preStreamRetryDelay(http, error, attempt) : null;
+        const delay = plan.next(error, false);
         if (delay === null) {
           throw error;
         }
+        // The start timeout is one attempt's: it must not run out during the wait.
+        clearTimeout(startTimer);
         try {
           await sleep(delay, stop.signal);
         } catch {

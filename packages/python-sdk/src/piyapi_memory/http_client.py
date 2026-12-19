@@ -10,8 +10,19 @@ from typing import Any, Dict, Optional, TypeVar
 
 import httpx
 
-from piyapi_memory._retry import REPLAY_SAFE_METHODS, may_have_run, retry_delay
-from piyapi_memory._wire import default_headers, raise_for_response
+from piyapi_memory._retry import (
+    DEFAULT_BUSY_TIMEOUT,
+    REPLAY_SAFE_METHODS,
+    ResendPlan,
+    checked_busy_timeout,
+    may_have_run,
+)
+from piyapi_memory._wire import (
+    DEFAULT_CONNECT_TIMEOUT,
+    default_headers,
+    raise_for_response,
+    request_timeout,
+)
 from piyapi_memory.exceptions import (
     AuthenticationError,
     NetworkError,
@@ -42,10 +53,13 @@ DEFAULT_MAX_RETRIES = 3
 class HTTPClient:
     """Synchronous HTTP client for PiyAPI Memory API.
 
-    max_retries: how many times a failed request may be resent (0 = never), so at most max_retries + 1 attempts.
-    Only failures that are safe to resend are resent (see _retry.py).
+    max_retries: how many times a failed request may be resent (0 = never). Only failures that are safe to resend are
+    resent (see _retry.py).
+    busy_timeout: seconds a call keeps trying while the server answers that it is busy, past max_retries if needed.
     client_name: an integration built on the SDK names itself here ("<name>/<version>"), sent as X-PiyAPI-Client.
     transport: an httpx transport to send through instead of the network (proxies, tests).
+    connect_timeout: seconds to open a connection (default 3), so an unreachable address of the host is left for
+    the next one quickly; None uses `timeout` for connecting too.
     """
 
     def __init__(
@@ -56,6 +70,8 @@ class HTTPClient:
         max_retries: int = DEFAULT_MAX_RETRIES,
         client_name: Optional[str] = None,
         transport: Optional[httpx.BaseTransport] = None,
+        connect_timeout: Optional[float] = DEFAULT_CONNECT_TIMEOUT,
+        busy_timeout: float = DEFAULT_BUSY_TIMEOUT,
     ) -> None:
         self.api_key = api_key or os.environ.get("PIYAPI_API_KEY")
         if not self.api_key:
@@ -63,13 +79,15 @@ class HTTPClient:
 
         self.base_url = normalize_base_url(base_url or os.environ.get("PIYAPI_BASE_URL"))
         self.timeout = timeout
+        self.connect_timeout = connect_timeout
         self.max_retries = max(0, int(max_retries))
+        self.busy_timeout = checked_busy_timeout(busy_timeout)
         self.client_name = client_name
 
         extra: Dict[str, Any] = {"transport": transport} if transport is not None else {}
         self._client = httpx.Client(
             base_url=self.base_url,
-            timeout=timeout,
+            timeout=request_timeout(timeout, connect_timeout),
             headers=self._default_headers(),
             **extra,
         )
@@ -95,10 +113,10 @@ class HTTPClient:
     ) -> Dict[str, Any]:
         """Make an HTTP request, resending it only where that is safe (see _retry.py).
 
-        max_retries counts resends: the first attempt plus at most max_retries more.
+        max_retries counts resends; a busy server's refusals have busy_timeout instead (ResendPlan).
         """
         safe = replay_safe if replay_safe is not None else method.upper() in REPLAY_SAFE_METHODS
-        attempt = 0
+        plan = ResendPlan(self.max_retries, self.busy_timeout)
         earlier_may_have_run = False
         while True:
             try:
@@ -109,11 +127,10 @@ class HTTPClient:
                 if earlier_may_have_run and method.upper() == "DELETE" and isinstance(exc, NotFoundError):
                     return {}
                 earlier_may_have_run = earlier_may_have_run or may_have_run(exc)
-                delay = retry_delay(exc, attempt, safe) if attempt < self.max_retries else None
+                delay = plan.next_delay(exc, safe)
                 if delay is None:
                     raise
                 time.sleep(delay)
-                attempt += 1
 
     def _send(
         self,
@@ -130,7 +147,8 @@ class HTTPClient:
         if headers:
             extra["headers"] = headers
         if timeout is not None:
-            extra["timeout"] = timeout
+            # A per-call timeout keeps the short connect limit (a bare number would replace it).
+            extra["timeout"] = request_timeout(timeout, self.connect_timeout)
         if files is not None:
             extra["files"] = files
         if data is not None:

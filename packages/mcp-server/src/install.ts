@@ -223,7 +223,7 @@ Options:
   --login             No key at hand: sign in on piyapi.cloud with a code (works over SSH and in WSL, the link can be
                       opened on a phone) and use a new key made for this app. One app per install, one key per app.
   --read-only         With --login: the new key can search and read, not change anything.
-  --profile core|full core (default): 6 memory tools, ~700 tokens per turn. full: all 55 tools (~6,600 tokens).
+  --profile core|full core (default): 5 memory tools, ~1,000 tokens per turn. full: all 63 tools (~12,700 tokens).
   --scope user|project  user (default): every project; project: this folder, where the client supports it.
                       Project files are meant to be committed, so they get a reference to PIYAPI_API_KEY (Claude
                       Code, Cursor, Codex), never the key itself.

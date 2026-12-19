@@ -115,6 +115,32 @@ def test_set_document_refs_patches_the_document_with_each_entry_cut_to_three_fie
     assert _json.loads(server.requests[-1].content) == {"refs": []}
 
 
+def test_memory_and_document_replaces_post_what_they_replace():
+    import json as _json
+
+    outcome = {"status": "done", "count": 2, "documents": 1, "ids": ["m0"], "skipped": []}
+    memory_reply = {"memory_id": "m1", "replaced": outcome}
+    document_reply = {"document_id": "d1", "replaced": outcome}
+    server = Server(
+        {
+            "POST /api/v1/memories/m1/replaces": fixed(200, memory_reply),
+            "POST /api/v1/documents/d1/replaces": fixed(200, document_reply),
+        }
+    )
+    out = sync_client(server).memory_replaces("m1", {"id": "m0"})
+    assert _json.loads(server.requests[-1].content) == {"replaces": {"id": "m0"}}
+    assert out["replaced"]["count"] == 2
+    out = asyncio.run(async_client(server).document_replaces("d1", {"ref": SHIPMENT}))
+    assert _json.loads(server.requests[-1].content) == {"replaces": {"ref": SHIPMENT}}
+    assert out["document_id"] == "d1"
+    sync_client(server).document_replaces("d1", {"ref": SHIPMENT})
+    asyncio.run(async_client(server).memory_replaces("m1", {"id": "m0"}))
+    assert [r.url.path for r in server.requests[-2:]] == [
+        "/api/v1/documents/d1/replaces",
+        "/api/v1/memories/m1/replaces",
+    ]
+
+
 def test_ingest_conversation_sends_refs_and_omits_them_when_unset():
     reply = {"conversation_id": "c1", "windows_created": 1, "memories": [], "errors": []}
     server = Server({"POST /api/v1/conversations/ingest": fixed(201, reply)})
@@ -277,3 +303,29 @@ def test_memory_refs_property_reads_metadata_record_refs():
     raw = {"id": MID, "content": "c", "created_at": "2026-11-27T10:00:00Z", "updated_at": "2026-11-27T10:00:00Z"}
     assert Memory(**raw, metadata={"record_refs": [SHIPMENT]}).refs == [SHIPMENT]
     assert Memory(**raw).refs == []
+
+
+REPLACED = {"status": "done", "count": 3, "documents": 1, "ids": [MID], "skipped": []}
+
+
+def test_create_memory_sends_replaces_and_returns_what_was_replaced():
+    """B1 (2026-12-08): replaces= goes in the body as given; the answer's `replaced` lands on memory.replaced."""
+    answer = {**MEMORY, "replaced": REPLACED}
+    server = Server({"POST /api/v1/memories": fixed(201, answer)})
+    memory = sync_client(server).create_memory(
+        "Travel policy v4", refs=[SHIPMENT], replaces={"ref": SHIPMENT}
+    )
+    assert server.body()["replaces"] == {"ref": SHIPMENT}
+    assert memory.replaced == REPLACED
+    memory = asyncio.run(
+        async_client(server).create_memory("Travel policy v4", replaces={"id": MID})
+    )
+    assert server.body()["replaces"] == {"id": MID}
+    assert memory.replaced == REPLACED
+
+
+def test_create_memory_without_replaces_sends_none_and_has_none():
+    server = routes()
+    memory = sync_client(server).create_memory("no replaces")
+    assert "replaces" not in server.body()
+    assert memory.replaced is None

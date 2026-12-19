@@ -62,6 +62,58 @@ describe('D9: context.retrieve', () => {
     });
   });
 
+  it('sends lean depth as top_k and reader_class (servers from 7 Dec 2026)', async () => {
+    const calls = mockFetch({ status: 200, body: { memories: [], metadata: {} } });
+    await client().context.retrieve('garden plans', {
+      maxTokens: 12000,
+      topK: 30,
+      readerClass: 'large',
+    });
+    expect(sent(calls[0])).toEqual({
+      query: 'garden plans',
+      max_tokens: 12000,
+      top_k: 30,
+      reader_class: 'large',
+      mode: 'lean',
+    });
+  });
+
+  it("sends the caller's own searches as also_search, and on ask as alsoSearch (servers from 18 Dec 2026)", async () => {
+    const alsoSearch = ['research interests and fields of study', 'current projects at work'];
+    const calls = mockFetch(
+      { status: 200, body: { memories: [], metadata: {} } },
+      { status: 200, body: { answer: 'a' } }
+    );
+    await client().context.retrieve('recommend some publications', { alsoSearch });
+    expect(sent(calls[0])).toEqual({
+      query: 'recommend some publications',
+      also_search: alsoSearch,
+      mode: 'lean',
+    });
+    await client().ask('recommend some publications', { alsoSearch });
+    expect(sent(calls[1])).toMatchObject({ alsoSearch });
+  });
+
+  it('sends the point in time and the day asked as as_of and query_date (servers from 8 Dec 2026)', async () => {
+    const calls = mockFetch(
+      { status: 200, body: { memories: [], metadata: {} } },
+      { status: 200, body: { memories: [], metadata: {} } }
+    );
+    await client().context.retrieve('where did I live', {
+      asOf: new Date('2025-06-01T00:00:00Z'),
+      queryDate: '2025-06-01',
+    });
+    expect(sent(calls[0])).toEqual({
+      query: 'where did I live',
+      as_of: '2025-06-01T00:00:00.000Z',
+      query_date: '2025-06-01',
+      mode: 'lean',
+    });
+    await client().context.retrieve('where did I live');
+    expect(sent(calls[1])).not.toHaveProperty('as_of');
+    expect(sent(calls[1])).not.toHaveProperty('query_date');
+  });
+
   it('a delta read is not resent after a 5xx (the server recorded what it returned)', async () => {
     const calls = mockFetch({ status: 502, body: { error: 'BAD_GATEWAY', message: 'x' } });
     await expect(

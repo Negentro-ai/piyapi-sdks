@@ -12,6 +12,7 @@ import httpx
 
 from piyapi_memory._end_user import check_end_user_id, resolve_end_user_id, with_end_user_metadata
 from piyapi_memory._list_params import (
+    also_search_list,
     fuzzy_search_body,
     list_memories_params,
     list_record_refs_params,
@@ -20,14 +21,17 @@ from piyapi_memory._list_params import (
 )
 from piyapi_memory._retry import (
     ANSWER_TIMEOUT_SECONDS,
+    DEFAULT_BUSY_TIMEOUT,
     REPLAY_SAFE_METHODS,
+    ResendPlan,
+    checked_busy_timeout,
     may_have_run,
     new_idempotency_key,
-    retry_delay,
     trim_history,
 )
 
 from piyapi_memory._wire import (
+    DEFAULT_CONNECT_TIMEOUT,
     default_headers,
     memory_create_body,
     parse_graph_stats,
@@ -37,6 +41,7 @@ from piyapi_memory._wire import (
     parse_search_results,
     parse_version_history,
     raise_for_response,
+    request_timeout,
     upload_parts,
 )
 from piyapi_memory.client import local_timezone_name
@@ -96,6 +101,8 @@ class AsyncPiyAPIClient:
         client_name: Optional[str] = None,
         transport: Optional[httpx.AsyncBaseTransport] = None,
         end_user_id: Optional[str] = None,
+        connect_timeout: Optional[float] = DEFAULT_CONNECT_TIMEOUT,
+        busy_timeout: float = DEFAULT_BUSY_TIMEOUT,
     ) -> None:
         """
         Initialize the async PiyAPI Memory client.
@@ -104,15 +111,18 @@ class AsyncPiyAPIClient:
             api_key: Your PiyAPI API key. If not provided, reads from PIYAPI_API_KEY env var.
             base_url: API base URL. Defaults to https://api.piyapi.cloud
             timeout: Request timeout in seconds. Defaults to 30.
-            max_retries: How many times a failed request may be resent (0 = never), so at most
-                max_retries + 1 attempts; only failures that are safe to resend are resent (see the
-                sync client). Defaults to 3.
+            max_retries: How many times a failed request may be resent (0 = never); only failures that are safe to
+                resend are resent (see the sync client). Defaults to 3.
             client_name: For integrations built on the SDK: "<name>/<version>", sent as X-PiyAPI-Client.
             transport: An httpx async transport to send requests through (proxies, tests).
             end_user_id: Default end user, for apps that serve one end user per client instance in a namespace
                 several people's conversations are written to. create_memory and ingest_conversation set
                 metadata["end_user_id"] to it, and ask/ask_stream send it as end_user_id, unless the call names
                 its own. 1-200 characters after trimming. See "Shared namespaces" in the README.
+            connect_timeout: Seconds to open a connection (default 3), within `timeout`; an unreachable address
+                of the host is left for the next after this long. None connects under `timeout`.
+            busy_timeout: Seconds a call keeps trying while the server answers that it is busy (default 60), past
+                max_retries if needed (see the sync client).
         """
         self.api_key = api_key or os.environ.get("PIYAPI_API_KEY")
         if not self.api_key:
@@ -120,7 +130,9 @@ class AsyncPiyAPIClient:
 
         self.base_url = (base_url or os.environ.get("PIYAPI_BASE_URL", DEFAULT_BASE_URL)).rstrip("/")
         self.timeout = timeout
+        self.connect_timeout = connect_timeout
         self.max_retries = max(0, int(max_retries))
+        self.busy_timeout = checked_busy_timeout(busy_timeout)
         self.client_name = client_name
         self._transport = transport
         self._client: Optional[httpx.AsyncClient] = None
@@ -134,7 +146,7 @@ class AsyncPiyAPIClient:
             extra: Dict[str, Any] = {"transport": self._transport} if self._transport is not None else {}
             self._client = httpx.AsyncClient(
                 base_url=self.base_url,
-                timeout=self.timeout,
+                timeout=request_timeout(self.timeout, self.connect_timeout),
                 headers=default_headers(self.api_key or "", self.client_name),
                 **extra,
             )
@@ -159,11 +171,11 @@ class AsyncPiyAPIClient:
         """Make an HTTP request, resending it only where that is safe (see _retry.py).
 
         replay_safe: sending it twice does no harm (defaults to True for GET, PUT, PATCH, DELETE).
-        max_retries counts resends: the first attempt plus at most max_retries more.
+        max_retries counts resends; a busy server's refusals have busy_timeout instead (ResendPlan).
         files/data: a multipart/form-data body instead of JSON.
         """
         safe = replay_safe if replay_safe is not None else method.upper() in REPLAY_SAFE_METHODS
-        attempt = 0
+        plan = ResendPlan(self.max_retries, self.busy_timeout)
         earlier_may_have_run = False
         while True:
             try:
@@ -174,11 +186,10 @@ class AsyncPiyAPIClient:
                 if earlier_may_have_run and method.upper() == "DELETE" and isinstance(exc, NotFoundError):
                     return {}
                 earlier_may_have_run = earlier_may_have_run or may_have_run(exc)
-                delay = retry_delay(exc, attempt, safe) if attempt < self.max_retries else None
+                delay = plan.next_delay(exc, safe)
                 if delay is None:
                     raise
                 await asyncio.sleep(delay)
-                attempt += 1
 
     async def _send(
         self,
@@ -195,7 +206,8 @@ class AsyncPiyAPIClient:
         if headers:
             extra["headers"] = headers
         if timeout is not None:
-            extra["timeout"] = timeout
+            # A per-call timeout keeps the short connect limit (a bare number would replace it).
+            extra["timeout"] = request_timeout(timeout, self.connect_timeout)
         if files is not None:
             extra["files"] = files
         if data is not None:
@@ -230,6 +242,7 @@ class AsyncPiyAPIClient:
         invalid_at: Optional[str] = None,
         end_user_id: Optional[str] = None,
         refs: Optional[List[Dict[str, str]]] = None,
+        replaces: Optional[Dict[str, Any]] = None,
     ) -> Memory:
         """Create a new memory asynchronously (same arguments as PiyAPIClient.create_memory)."""
         # Only fields that are set: the server rejects null for most of them (sending every field, None
@@ -249,6 +262,7 @@ class AsyncPiyAPIClient:
             valid_at=valid_at,
             invalid_at=invalid_at,
             refs=refs,
+            replaces=replaces,
         )
         # The server returns the existing memory for identical content in a namespace, so a
         # create resent after a lost response does not store it twice.
@@ -261,6 +275,8 @@ class AsyncPiyAPIClient:
         )
         # API returns {"memory": {...}} — extract the inner object
         memory_data = response.get("memory", response)
+        if isinstance(response.get("replaced"), dict):
+            memory_data = {**memory_data, "replaced": response["replaced"]}
         return Memory(**memory_data)
 
     async def get_memory(self, memory_id: str) -> Memory:
@@ -789,6 +805,7 @@ class AsyncPiyAPIClient:
         provider: Optional[str] = None,
         base_url: Optional[str] = None,
         model: Optional[str] = None,
+        also_search: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
         Ask a question over your memories using RAG asynchronously.
@@ -816,6 +833,10 @@ class AsyncPiyAPIClient:
                 only for retrieval, for a chat host that already sends those turns to its model.
             tokenizer: Whose tokens max_context_tokens counts: "claude" for a Claude reader.
             reader_class: "small" or "large" (a large reader gets deeper retrieval).
+            also_search: 1 to 4 short searches (300 characters each) your model wrote for this question in other words:
+                what it would need to know about the user to answer. For "recommend some publications": ["research
+                interests and fields of study"]. What they find is added to the context. Lean only. Servers from
+                18 Dec 2026; older ones ignore it.
             escalate: answers only: re-ask the server's stronger model when the answer says it does not
                 know or ends with an offer of more help (needs ASK_ESCALATION_MODEL on the server). None
                 keeps the server's default; False never escalates. The response then has "escalation".
@@ -879,6 +900,8 @@ class AsyncPiyAPIClient:
             data["tokenizer"] = tokenizer
         if reader_class:
             data["readerClass"] = reader_class
+        if also_search:
+            data["alsoSearch"] = also_search_list(also_search)
         if escalate is not None:
             data["escalate"] = escalate
         if purpose:
@@ -1151,6 +1174,11 @@ class AsyncPiyAPIClient:
         mode: str = "lean",
         ref: Optional[Dict[str, str]] = None,
         refs_any: Optional[List[Dict[str, Any]]] = None,
+        top_k: Optional[int] = None,
+        reader_class: Optional[str] = None,
+        as_of: Optional[str] = None,
+        query_date: Optional[str] = None,
+        also_search: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Retrieve memories with token budget asynchronously (see PiyAPIClient.retrieve_context)."""
         data: Dict[str, Any] = {"query": query, "max_tokens": max_tokens, "mode": mode}
@@ -1164,6 +1192,17 @@ class AsyncPiyAPIClient:
             data["ref"] = ref_filter(ref)
         if refs_any is not None:
             data["refs_any"] = refs_any_filter(refs_any)
+        if top_k is not None:
+            data["top_k"] = top_k
+        if reader_class:
+            data["reader_class"] = reader_class
+        if also_search:
+            data["also_search"] = also_search_list(also_search)
+        # Lean's point in time and the question's day (servers from 8 Dec 2026; older ones ignore them).
+        if as_of:
+            data["as_of"] = as_of
+        if query_date:
+            data["query_date"] = query_date
         # With a context session the server records what it returned: a resend would drop those memories.
         return await self._make_request(
             "POST",
@@ -1258,6 +1297,26 @@ class AsyncPiyAPIClient:
         2026-11-30."""
         return await self._make_request(
             "PATCH", f"/api/v1/documents/{document_id}/refs", json={"refs": refs_any_filter(refs)}
+        )
+
+    async def memory_replaces(self, memory_id: str, replaces: Dict[str, Any]) -> Dict[str, Any]:
+        """Mark what a memory already written replaces (POST /api/v1/memories/{id}/replaces); see
+        PiyAPIClient.memory_replaces. Servers from 2026-12-08."""
+        return await self._make_request(
+            "POST",
+            f"/api/v1/memories/{memory_id}/replaces",
+            json={"replaces": replaces},
+            replay_safe=True,
+        )
+
+    async def document_replaces(self, document_id: str, replaces: Dict[str, Any]) -> Dict[str, Any]:
+        """Say what an upload replaces once its chunks exist (POST /api/v1/documents/{id}/replaces;
+        409 before); see PiyAPIClient.document_replaces. Servers from 2026-12-08."""
+        return await self._make_request(
+            "POST",
+            f"/api/v1/documents/{document_id}/replaces",
+            json={"replaces": replaces},
+            replay_safe=True,
         )
 
     async def delete_document(self, document_id: str, cascade: bool = False) -> Dict[str, Any]:

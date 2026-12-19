@@ -2,7 +2,7 @@
 
 The plugin gives Claude Code:
 
-- the PiyAPI MCP server (core profile, 6 tools);
+- the PiyAPI MCP server (core profile, 5 tools);
 - the memory skill;
 - session hooks.
 
@@ -170,7 +170,7 @@ Set when the plugin is enabled, or later with `/plugin configure`. Hooks read ea
 | `capture_tools`   | off                        | Also send tool calls (first 200 characters) and results (first 500) as role `tool` messages                                                 |
 | `capture_batch`   | 4                          | Messages to collect before a Stop sends them (PreCompact and SessionEnd send what is left)                                                  |
 | `session_context` | on                         | Off: nothing is added at session start                                                                                                      |
-| `context_tokens`  | 1500                       | Most tokens of memory added at session start (500 to 8,000)                                                                                 |
+| `context_tokens`  | 1500                       | Most tokens of memory added at session start (500 to 2,500; Claude Code shows the model at most 10,000 characters of it)                    |
 | `prompt_recall`   | off                        | Search memory on every prompt and add the top 3                                                                                             |
 | `namespace`       | (empty)                    | One namespace for every repository instead of one each. Letters, digits, `. _ : -`, at most 100                                             |
 
@@ -193,11 +193,19 @@ Order of precedence:
 
 ## Limits
 
-- **Not yet run inside a real Claude Code session.** What has been checked:
+- **Run inside a real Claude Code, in part (17 Dec 2026, Claude Code 2.1.197, `--plugin-dir`, against a local
+  PiyAPI server).** What has been checked:
+  - the plugin loads, its MCP server connects and lists the 5 core tools;
+  - SessionEnd saved the session's transcript (the memory carries `hook_event: SessionEnd` and the repository), and
+    the next session's SessionStart added it as context, framed as data;
   - `claude plugin validate --strict` passes, and it does check `hooks/hooks.json`;
   - the test above passes;
   - the hook contracts (input fields, `additionalContext`, `async`, the SessionEnd budget, `CLAUDE_PLUGIN_OPTION_*`)
     were taken from code.claude.com/docs (hooks, plugins/manifest-reference).
+
+  Not yet checked in the app: a model turn (the command-line `claude` on the test machine was not signed in), so Stop
+  and PreCompact saves, prompt recall and tool calls by the model have run only in the test above.
+
 - **The transcript format is internal to Claude Code.** Its docs say it "changes between versions". The parser reads
   only `type`, `uuid`, `timestamp`, `isSidechain`, `isMeta` and `message.content` blocks, and skips anything else.
 - **Forks and resumes:** a session that copies another's entries sends only its new ones (see "Each save sends only new

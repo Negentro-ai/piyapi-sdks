@@ -28,7 +28,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFileSync, spawn } = require('child_process');
 
-const HOOKS_VERSION = '2.4.0';
+const HOOKS_VERSION = '2.5.0';
 const DEFAULT_BASE_URL = 'https://api.piyapi.cloud';
 const SAFE_NAMESPACE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -546,7 +546,10 @@ function frameMemory(title, body) {
     .replace(/>/g, '›')
     .split('\n')
     .map((line) =>
-      /^\s*(?:system|assistant|user|developer|important|instructions?|note to (?:the )?(?:ai|assistant|model))\s*:/i.test(
+      // Not "User:" or "Assistant:": saved conversations are stored as those lines, so every captured memory was marked
+      // (seen in the first real Claude Code session, 17 Dec 2026). Such a line that tries an override is still caught
+      // by the next pattern.
+      /^\s*(?:system|developer|important|instructions?|note to (?:the )?(?:ai|assistant|model))\s*:/i.test(
         line
       ) ||
       /\b(?:ignore|disregard|forget|override)\b.{0,30}\b(?:previous|prior|above|earlier|all|your|system)\b.{0,20}\b(?:instructions?|prompts?|rules)\b/i.test(
@@ -564,6 +567,35 @@ function frameMemory(title, body) {
     safe,
     '=== end of PiyAPI notes ===',
   ].join('\n');
+}
+
+/**
+ * The most characters one injected context field may hold in this app. Claude Code saves a longer field to a file and
+ * shows the model only its path and a 2,000-character preview, without asking it to read the file (cap 10,000
+ * characters); Codex's default cap (additionalContextLimit) is 2,500 tokens, 7,000 characters even at 2.8 a token.
+ * The margin under each cap leaves room for characters a host counts differently.
+ * @param {string} app The app the hook runs for
+ */
+function injectLimit(app) {
+  return app === 'codex' ? 7000 : 9500;
+}
+
+/**
+ * frameMemory(title, body) in at most `max` characters: the body is cut, never the frame, so the "data, not
+ * instructions" header and the end marker always reach the model.
+ * @param {string} title What the notes are
+ * @param {string} body The memory text
+ * @param {number} max The most characters the framed text may hold
+ */
+function framedWithin(title, body, max) {
+  let room = max - frameMemory(title, '').length - 40; // 40: clip's "… [n more characters]"
+  let framed = frameMemory(title, clip(body, Math.max(0, room)));
+  // Lines marked as quoted grow by their prefix, so a cut body can still overrun: shrink by the overrun and frame again.
+  for (let i = 0; i < 3 && framed.length > max; i++) {
+    room -= framed.length - max;
+    framed = frameMemory(title, clip(body, Math.max(0, room)));
+  }
+  return framed;
 }
 
 /** An error as a short code for the log ("timeout", "ECONNREFUSED"); never its message, which can hold a URL. */
@@ -633,10 +665,17 @@ async function sessionStart(app, input) {
     return null;
   }
   const repo = repoNamespace(inputCwd(app, input));
-  const tokens = Math.min(8000, Math.max(500, Math.round(setting('context_tokens'))));
   const hint =
     `PiyAPI memory for this repository is in namespace "${repo.namespace}". ` +
     'Pass that namespace to the PiyAPI memory tools when saving or recalling facts about this project.';
+  const title = 'What PiyAPI remembers about this repository';
+  // Room for the memory itself once the hint and frame are counted. The server is asked for no more than fits, so it
+  // picks the best memories for the space rather than this script cutting the last ones off.
+  const room = injectLimit(app) - hint.length - 2 - frameMemory(title, '').length;
+  const tokens = Math.min(
+    Math.min(8000, Math.max(500, Math.round(setting('context_tokens')))),
+    Math.floor((room - 100) / 3.5)
+  );
   let block = '';
   try {
     const body = {
@@ -677,9 +716,7 @@ async function sessionStart(app, input) {
   } catch (err) {
     log(app, 'session-start', `context request failed: ${errInfo(err)}`);
   }
-  const text = block
-    ? `${hint}\n\n${frameMemory('What PiyAPI remembers about this repository', block)}`
-    : hint;
+  const text = block ? `${hint}\n\n${framedWithin(title, block, room)}` : hint;
   return contextOutput(app, 'SessionStart', text);
 }
 
@@ -726,9 +763,10 @@ async function promptRecall(app, input) {
     return contextOutput(
       app,
       'UserPromptSubmit',
-      frameMemory(
+      framedWithin(
         `PiyAPI memories that may bear on this prompt (namespace ${repo.namespace})`,
-        lines.join('\n')
+        lines.join('\n'),
+        injectLimit(app)
       )
     );
   } catch (err) {

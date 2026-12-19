@@ -2,7 +2,7 @@
 
 Official TypeScript SDK for the PiyAPI Memory API. Store, retrieve, and semantically search text-based memories using vector embeddings.
 
-> **PiyAPI by Negentro** is the memory layer for AI agents: 84.1% on BEAM-1M, 93.6% on LongMemEval-S and 97% fewer tokens than the full history, with every answer [published](https://github.com/Negentro-ai/piyapi-benchmarks).
+> **PiyAPI by Negentro** is the memory layer for AI agents: 84.1% on BEAM-1M with Claude Sonnet 5.5 reading (mem0 reports 70.1% with gpt-5; with gpt-5 reading both systems' contexts on 100 questions, PiyAPI 80 and mem0 75 when the reader has room to finish, 64 and 75 within mem0's 4,096-token budget), 93.6% on LongMemEval-S and 97% fewer tokens than the full history, with every answer [published](https://github.com/Negentro-ai/piyapi-benchmarks).
 > [Start for free](https://piyapi.cloud) · [Docs](https://docs.negentro.tech) · [Benchmarks](https://www.negentro.tech/research)
 
 ## Installation
@@ -55,8 +55,11 @@ const client = new PiyAPIClient({
   // Optional: Request timeout in milliseconds (defaults to 30000)
   timeout: 30000,
 
-  // Optional: Maximum retry attempts (defaults to 3)
+  // Optional: most times a failed request is sent again (defaults to 3; 0 = never)
   maxRetries: 3,
+
+  // Optional: how long a call keeps trying while the server is busy, in milliseconds (defaults to 60000)
+  busyTimeout: 60000,
 
   // Optional: Initial retry delay in milliseconds (defaults to 1000)
   retryDelay: 1000,
@@ -384,6 +387,32 @@ not in memory, and also 1 of 130 whose answer is ("Which gym do I go to?" over "
 the context away on it. Only `abstained` (no memory came back) means nothing matched. Answers, `contextMode: 'full'`
 and older servers send none of these fields.
 
+## Short plain answers
+
+`answerStyle: 'brief'` asks for the answer alone, in one or two plain sentences, without markdown or quoted
+excerpts (lean, servers from 3 December 2026). On 76 held-out questions it kept the same accuracy and halved the
+length:
+
+```typescript
+const r = await client.ask('Which phone plan am I on?', { answerStyle: 'brief' });
+// "You are on Jio postpaid (stated 2026-12-02)."
+```
+
+## When no model answered
+
+When no answering model could answer (an outage, a rate limit, the platform's daily budget), `ask()` still
+returns, with `degraded: true`, the reason in `degradedReason`, and a list of the matching memories in `answer`
+instead of an answer. Tell the two apart with `noModelAnswer`:
+
+```typescript
+import { noModelAnswer } from '@piyapi/sdk';
+
+const r = await client.ask('How do I get to work now?');
+if (noModelAnswer(r)) {
+  // r.answer lists memories; answer from r.sources with your own model, or ask again later
+}
+```
+
 ## Answers with your own model key
 
 `ask()` and `askStream()` take your own provider key for one request. The server does not store it.
@@ -657,9 +686,12 @@ try {
 
 The SDK retries where resending cannot do harm:
 
-- **Rate limiting (429)** and **refused before work (503 `SERVER_BUSY`, `EMBEDDING_QUEUE_FULL`)**:
-  waits the `Retry-After` (seconds or an HTTP-date) when it is 30 s or less, for any method.
-  A longer wait goes back to you as `RateLimitError` / `ServiceBusyError` with `retryAfter`.
+- **A busy server (503 `SERVER_BUSY`, `EMBEDDING_QUEUE_FULL`)**: it refused the request before any work ran, so
+  nothing was stored. Resent for any method, for up to a minute (`busyTimeout`): after the `Retry-After` plus a
+  random extra of at most 5 s, so clients refused together do not come back together. Then, or when the
+  `Retry-After` is over 30 s, you get `ServiceBusyError` with `retryAfter`.
+- **Rate limiting (429)**: waits the `Retry-After` (seconds or an HTTP-date) when it is 30 s or less, for any
+  method. A longer wait goes back to you as `RateLimitError` with `retryAfter`.
 - **Connection refused / not resolved**: retried with exponential backoff (the request never left).
 - **Timeouts, dropped connections and other 5xx**: retried with exponential backoff only for reads
   and requests the server de-duplicates (GET, search, context-only `ask`, `memories.create`,
@@ -672,13 +704,15 @@ Errors are typed by the server's code, else by HTTP status (400 `ValidationError
 `RateLimitError`); `code` keeps the server's own code. Authentication, permission, validation and
 quota errors are never retried.
 
-Configure retry behavior:
+Configure retry behavior (a call made while the server is busy can take up to `busyTimeout` longer; lower it where
+someone is waiting for the answer):
 
 ```typescript
 const client = new PiyAPIClient({
   apiKey: 'sk_live_your_api_key',
-  maxRetries: 5, // Maximum retry attempts
+  maxRetries: 5, // Most resends of a failed request; 0 = never, busy refusals included
   retryDelay: 2000, // Initial delay (doubles each retry)
+  busyTimeout: 10000, // Keep trying a busy server for 10 s
 });
 ```
 

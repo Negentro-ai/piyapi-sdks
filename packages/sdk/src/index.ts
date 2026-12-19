@@ -24,6 +24,8 @@ export type {
   UpdateMemoryInput,
   RecordRef,
   RecordRefFilter,
+  ReplaceOutcome,
+  ReplacesTarget,
   RecordDirectory,
   RecordDirectoryEntry,
   ListRecordRefsOptions,
@@ -131,9 +133,11 @@ export type {
   ExcludableCategory,
   NamespacePolicyMode,
   NamespaceSettingField,
+  NamespaceIndexStatus,
   NamespaceSettings,
   NamespaceSettingsUpdate,
   NamespaceSettingValues,
+  UnitIndexStatus,
 } from './namespaceSettings';
 import './namespaceSettings';
 
@@ -225,7 +229,11 @@ export type {
 import './portability';
 
 // Document upload (multipart, with optional namespace and metadata): adds uploadDocument to PiyAPIClient
-export type { DocumentUploadResult, UploadDocumentOptions } from './documents';
+export type {
+  DocumentReplacesResult,
+  DocumentUploadResult,
+  UploadDocumentOptions,
+} from './documents';
 import './documents';
 
 // Media and transcripts: adds client.media (upload, addImage, get, list, transcript, playback, playbackFor,
@@ -280,6 +288,7 @@ export type {
   StreamAnswerOptions,
 } from './askStream';
 export { AskStreamError } from './askStream';
+export { NO_MODEL_ANSWER_REASONS, degradedReasons, noModelAnswer } from './degraded';
 import './askStream';
 
 // Check before acting (POST /api/v1/check): adds check to PiyAPIClient

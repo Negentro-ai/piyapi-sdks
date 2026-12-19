@@ -149,8 +149,8 @@ class ServerError(PiyAPIError):
 class ServiceBusyError(ServerError):
     """A 503 refused before any work ran (SERVER_BUSY, EMBEDDING_QUEUE_FULL): nothing was stored or charged.
 
-    The SDK resends it by itself when the server's Retry-After is 30 seconds or less; otherwise it raises this,
-    and the caller may resend the same request after retry_after seconds without losing or duplicating anything.
+    The SDK resends it by itself for up to a minute (busy_timeout) when the server's Retry-After is 30 seconds or less;
+    when the wait is longer or that time ran out it raises this, and the caller may resend the same request after retry_after seconds without losing or duplicating anything.
     """
 
 

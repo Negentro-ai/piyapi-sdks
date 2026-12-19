@@ -76,13 +76,42 @@
   }
 
   /**
+   * The API origin without trailing slashes. An `http:` origin is refused unless its host is this machine (localhost,
+   * 127.0.0.1, [::1], *.localhost): every call carries the end-user token, which would otherwise cross the network in
+   * clear (register GOV-19, 14 Dec 2026). An empty base (the page's own origin) and `https:` are unchanged.
+   * @param apiBase API origin, e.g. https://api.piyapi.cloud
+   */
+  function checkedBase(apiBase) {
+    var base = String(apiBase || '').replace(/\/+$/, '');
+    if (/^http:/i.test(base)) {
+      var host = '';
+      try {
+        host = new URL(base).hostname.toLowerCase();
+      } catch (e) {
+        host = '';
+      }
+      var local =
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host === '[::1]' ||
+        host.slice(-10) === '.localhost';
+      if (!local) {
+        throw new Error(
+          'piyapi-memories: api-base must use https (http only for localhost): the token would be sent in clear'
+        );
+      }
+    }
+    return base;
+  }
+
+  /**
    * The end-user API: one function per route. Exposed as PiyapiMemories.client for apps that draw their own UI.
    * @param apiBase API origin, e.g. https://api.piyapi.cloud
    * @param token The end-user token
    * @param fetchImpl fetch (tests pass their own)
    */
   function createClient(apiBase, token, fetchImpl) {
-    var base = String(apiBase || '').replace(/\/+$/, '') + '/api/v1/end-user';
+    var base = checkedBase(apiBase) + '/api/v1/end-user';
     var doFetch = fetchImpl || window.fetch.bind(window);
     function call(method, path, body) {
       var headers = { Authorization: 'Bearer ' + token };
@@ -281,8 +310,15 @@
       }
       var gen = this._generation;
       var self = this;
+      var client;
+      try {
+        client = this._client();
+      } catch (err) {
+        this._say(err.message);
+        return;
+      }
       this._say('Loading…');
-      this._client()
+      client
         .session()
         .then(function (result) {
           if (gen !== self._generation) {

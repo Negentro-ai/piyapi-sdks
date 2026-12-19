@@ -15,7 +15,12 @@ import piyapi_memory.skills  # noqa: F401  adds propose/list/get/update/approve/
 import piyapi_memory.conversations  # noqa: F401  adds ingest_conversation (POST /conversations/ingest)
 import piyapi_memory.media  # noqa: F401  adds client.media and client.transcripts
 from piyapi_memory.media import AskSourceMedia, CitationMedia, MediaCitation, MediaUploadError  # noqa: E402
-from piyapi_memory.abstain import AbstainReason, AbstainSignal, LeanRelevance  # noqa: E402
+from piyapi_memory.abstain import AbstainReason, AbstainSignal, AnswerSlotGap, LeanRelevance  # noqa: E402
+from piyapi_memory.degraded import (  # noqa: E402
+    NO_MODEL_ANSWER_REASONS,
+    degraded_reasons,
+    no_model_answer,
+)
 import piyapi_memory._stream  # noqa: F401  adds ask_stream and stream_answer (POST /ask/stream, Server-Sent Events)
 from piyapi_memory._list_params import record_refs_of, ref_filter  # noqa: E402  record refs: read and filter
 from piyapi_memory._stream import AskStream, AskStreamError, AsyncAskStream  # noqa: E402
@@ -81,7 +86,12 @@ __all__ = [
     # The abstain signal of lean context-only responses (ask, retrieve_context, ask_stream)
     "AbstainReason",
     "AbstainSignal",
+    "AnswerSlotGap",
     "LeanRelevance",
+    # Whether a model wrote an ask() answer (degraded / degradedReason)
+    "NO_MODEL_ANSWER_REASONS",
+    "degraded_reasons",
+    "no_model_answer",
     # Media (client.media, client.transcripts)
     "AskSourceMedia",
     "MediaCitation",

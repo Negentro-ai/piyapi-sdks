@@ -27,7 +27,23 @@ except ImportError:  # pragma: no cover
 AbstainReason = Literal["NO_MATCHING_MEMORIES", "LOW_CONFIDENCE_MATCH"]
 
 
-class LeanRelevance(TypedDict):
+class AnswerSlotGap(TypedDict):
+    """What the question asks for that no result holds (servers from 8 Dec 2026 that run the answer-slot check,
+    SEARCH_ANSWER_SLOT=on; it is off by default): ``missing`` is "person" (a relative or role after "my"/"our" appears
+    in no result) or "value" (the kind of value asked for, such as a phone number, email, blood group, amount, age,
+    job, university, hotel or identifier (a serial, account, policy or order number), is missing); ``asked`` names
+    it."""
+
+    missing: Literal["person", "value"]
+    asked: str
+
+
+class _LeanRelevanceOptional(TypedDict, total=False):
+    #: What the question asks for that no result holds, when that alone made ``abstain`` true (SEARCH_ANSWER_SLOT=on).
+    answer_slot: AnswerSlotGap
+
+
+class LeanRelevance(_LeanRelevanceOptional):
     """The numbers behind ``abstain``. The results read are lean's first three and its closest vector match; the
     floors are /search/hybrid's (similarity 0.55, and 0.65 without keyword evidence; a keyword score of 0.85 or more
     overrides both), on bge-small cosines."""

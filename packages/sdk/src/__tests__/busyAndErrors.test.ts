@@ -94,7 +94,9 @@ describe('D5: 503 EMBEDDING_QUEUE_FULL is refused before work, like SERVER_BUSY'
     const done = client({ retryDelay: 1000 }).memories.create({ content: 'x' });
     await vi.advanceTimersByTimeAsync(10_000);
     expect(calls).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(20_000);
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(5_001); // up to 5 s more, at random
     expect((await done).id).toBe('m1');
     expect(calls).toHaveLength(2);
   });

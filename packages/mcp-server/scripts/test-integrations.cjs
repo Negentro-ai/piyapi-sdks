@@ -67,7 +67,6 @@ async function toolsFrom(command, args, env) {
 }
 
 const CORE = [
-  'ask_memory',
   'delete_memory',
   'get_memory_context',
   'search_memories',
@@ -110,6 +109,17 @@ async function run() {
     assert.strictEqual(py.status, 0, py.stderr);
   }
   console.log(`  [PASS] ${jsonFiles.length} JSON files`);
+
+  // The hand-written READMEs are not regenerated: integrations/README.md said 2.3.2 after the configs moved to 2.4.0.
+  console.log('Test 2b: every file here that names a version of the package names this one');
+  const stale = [];
+  for (const f of all) {
+    for (const m of read(f).matchAll(/@piyapi\/mcp-server@(\d+\.\d+\.\d+)/g)) {
+      if (m[1] !== PKG.version) stale.push(`${f}: ${m[0]}`);
+    }
+  }
+  assert.deepStrictEqual(stale, [], `pins other than ${SPEC}`);
+  console.log(`  [PASS] ${all.length} files name ${SPEC} or no version`);
 
   console.log('Test 3: servers start the way the configs say, with the core tools');
   const cursor = readJson('cursor/mcp.json').mcpServers.piyapi;

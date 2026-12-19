@@ -28,8 +28,16 @@ export interface PiyAPIClientConfig {
   /** Request timeout in milliseconds (defaults to 30000) */
   timeout?: number;
 
-  /** Maximum number of retry attempts (defaults to 3) */
+  /** Most times a failed request is sent again (defaults to 3; 0 = never, a busy server's refusals included) */
   maxRetries?: number;
+
+  /**
+   * How long, in milliseconds, a call keeps trying while the server answers that it is busy (503 `SERVER_BUSY` or
+   * `EMBEDDING_QUEUE_FULL`: refused before any work ran, nothing stored). Defaults to 60000. Within it the call is
+   * sent again more than `maxRetries` times if needed; `maxRetries` resends are made even when it is shorter. Lower
+   * it where someone is waiting for the answer.
+   */
+  busyTimeout?: number;
 
   /** Initial retry delay in milliseconds (defaults to 1000) */
   retryDelay?: number;
@@ -152,6 +160,9 @@ export interface Memory {
 
   /** Number of times this memory has been accessed */
   access_count?: number;
+
+  /** On `memories.create()` with `replaces`: what the write marked replaced. Absent otherwise. */
+  replaced?: ReplaceOutcome;
 }
 
 /**
@@ -173,6 +184,30 @@ export interface RecordRefFilter {
   system: string;
   type?: string;
   id: string;
+}
+
+/**
+ * What a write replaces (`replaces` on `memories.create()`): one memory by id (a document whole: its chunks and
+ * facts too), or every earlier memory of the namespace that names a record. Marked superseded, never deleted;
+ * deleting the new write undoes it.
+ */
+export type ReplacesTarget = { id: string } | { ref: RecordRefFilter };
+
+/** What `replaces` did (`memory.replaced` on create; `memories.replaces()`). */
+export interface ReplaceOutcome {
+  /** done: marked; none: nothing to mark; too_many: nothing marked (over 2,000); failed: retry with replaces() */
+  status: 'done' | 'none' | 'too_many' | 'failed';
+  /** Memories marked replaced (documents, chunks and facts) */
+  count: number;
+  /** Documents among them */
+  documents: number;
+  /** The first 50 marked memory ids */
+  ids: string[];
+  /** Left as they were, and why (the first 50) */
+  skipped: Array<{
+    id: string;
+    reason: 'not_found' | 'not_visible' | 'actor' | 'newer_valid_at' | 'already_replaced';
+  }>;
 }
 
 /** One record an account's memories name, from `memories.listRecordRefs()` (GET /memories/refs). */
@@ -284,6 +319,13 @@ export interface CreateMemoryInput {
    * of them with `ref`. Stored as `metadata.record_refs`.
    */
   refs?: RecordRef[];
+
+  /**
+   * The earlier memory or document this write replaces (see ReplacesTarget). `memory.replaced` on the result says
+   * what was marked. Single writes only: a batch or async write that carries it is refused (400
+   * REPLACES_NOT_SUPPORTED); call `memories.replaces()` after it instead.
+   */
+  replaces?: ReplacesTarget;
 }
 
 /**
@@ -1147,6 +1189,34 @@ export interface RetrieveContextOptions {
    * 'pipeline' paths.
    */
   mode?: 'lean' | 'standard' | 'pipeline' | 'cognitive' | 'bitemporal';
+  /**
+   * Lean only: memories to retrieve (1-50), as `ask`'s `topK`. Omitted, lean picks the depth by question (8 for
+   * lookups, 10 for time questions, 25 for counting ones). `maxTokens` stays the ceiling, so raise it with a deeper
+   * read: the default 4,000 cuts a deep context to fit. Servers from 7 Dec 2026; older ones ignore it.
+   */
+  topK?: number;
+  /**
+   * Lean only: size of the reader that will see the context, as `ask`'s `readerClass`; 'large' retrieves more.
+   * Servers from 7 Dec 2026; older ones ignore it.
+   */
+  readerClass?: 'small' | 'large';
+  /**
+   * Lean only: 1 to 4 short searches (300 characters each) your model wrote for this question in other words: what it would
+   * need to know about the user to answer. For "recommend some publications": ['research interests and fields of
+   * study']. What they find is added to the context. Servers from 18 Dec 2026; older ones ignore it.
+   */
+  alsoSearch?: string[];
+  /**
+   * Lean only: the point in time to answer for, a Date or an ISO 8601 string. Only what was true then comes back: a
+   * memory valid from that time or earlier and not yet invalidated at it. Servers from 8 Dec 2026; older ones ignore
+   * it and return what is current.
+   */
+  asOf?: Date | string;
+  /**
+   * Lean only: the day the question is asked on, e.g. '2023-05-20' (a Date or an ISO 8601 string), so "last month"
+   * counts back from it rather than from the server's day. Servers from 8 Dec 2026; older ones ignore it.
+   */
+  queryDate?: Date | string;
 
   /**
    * Only memories that reference this record, e.g. `{ system: 'jira', id: 'PIY-123' }`; an entry from
@@ -1191,6 +1261,12 @@ export interface AskOptions {
   /** Size of the reader that will see the context; 'large' retrieves more */
   readerClass?: 'small' | 'large';
   /**
+   * Lean only: 1 to 4 short searches (300 characters each) your model wrote for this question in other words: what it would
+   * need to know about the user to answer. For "recommend some publications": ['research interests and fields of
+   * study']. What they find is added to the context. Servers from 18 Dec 2026; older ones ignore it.
+   */
+  alsoSearch?: string[];
+  /**
    * Answers: re-ask the server's stronger model when the answer says it does not know or ends with an offer of
    * more help (needs ASK_ESCALATION_MODEL on the server). true: this request; false: never; omitted: the
    * server's default (ASK_ESCALATION). Not for streamed answers or your own provider key.
@@ -1202,6 +1278,11 @@ export interface AskOptions {
    * user's rules, defaults and latest decisions to the action) and the response adds `memoryBlock`.
    */
   purpose?: 'answer' | 'agent';
+  /**
+   * 'brief': the answer alone, in one or two plain sentences, with no markdown and no quoted excerpts (lean; servers
+   * from 3 Dec 2026). Measured on 76 held-out questions: same accuracy, markdown 14 -> 0, half the length.
+   */
+  answerStyle?: 'default' | 'brief';
   /**
    * Earlier turns, oldest first (at most 20), so a follow-up such as "How much was it?" is
    * retrieved with the question it refers to.
@@ -1281,6 +1362,14 @@ export interface LeanRelevance {
    * only an empty context abstains.
    */
   scored_by: 'ranking' | 'search' | 'none';
+  /**
+   * Set when what the question asks for is missing from the results, and that alone made `abstain` true (servers
+   * from 8 Dec 2026 that run the answer-slot check, SEARCH_ANSWER_SLOT=on; it is off by default): 'person' when a
+   * relative or role after "my"/"our" appears in no result, 'value' when the kind of value asked for (phone, email,
+   * blood group, amount, age, job, university, hotel, identifier: a serial, account, policy or order number) is
+   * missing; `asked` names it.
+   */
+  answer_slot?: { missing: 'person' | 'value'; asked: string };
 }
 
 /**
@@ -1336,6 +1425,13 @@ export interface AskResponse extends AbstainSignal {
     answer_from: 'cheap' | 'strong';
     context?: 'large' | 'same';
   };
+  /**
+   * Set when the answer is weaker than normal; `degradedReason` says why (several reasons joined with ";";
+   * docs/ASK_RAG.md lists them). Some reasons mean NO model answered and `answer` is a list of memories:
+   * check with `noModelAnswer(response)`.
+   */
+  degraded?: boolean;
+  degradedReason?: string;
   [key: string]: unknown;
 }
 

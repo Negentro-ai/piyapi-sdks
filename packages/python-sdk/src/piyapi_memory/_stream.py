@@ -41,7 +41,8 @@ from typing import Any, AsyncIterator, Callable, Dict, Iterator, List, Optional,
 import httpx
 
 from piyapi_memory._end_user import resolve_end_user_id
-from piyapi_memory._retry import retry_delay, trim_history
+from piyapi_memory._list_params import also_search_list
+from piyapi_memory._retry import ResendPlan, trim_history
 from piyapi_memory._wire import raise_for_response
 from piyapi_memory.async_client import AsyncPiyAPIClient
 from piyapi_memory.client import PiyAPIClient, local_timezone_name
@@ -303,6 +304,7 @@ def ask_stream_body(
     purpose: Optional[str] = None,
     extra: Optional[Dict[str, Any]] = None,
     end_user_id: Optional[str] = None,
+    also_search: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """The request body: the fields ask() sends, plus "stream": true (end_user_id already resolved and checked)."""
     data: Dict[str, Any] = {"query": query, "limit": limit, "includeAttributions": include_attributions}
@@ -330,6 +332,8 @@ def ask_stream_body(
         data["tokenizer"] = tokenizer
     if reader_class:
         data["readerClass"] = reader_class
+    if also_search:
+        data["alsoSearch"] = also_search_list(also_search)
     if purpose:
         data["purpose"] = purpose
     if end_user_id is not None:
@@ -344,10 +348,14 @@ def ask_stream_body(
     return data
 
 
-def _timeout(timeout: float, idle_timeout: Optional[float]) -> httpx.Timeout:
-    """timeout for connecting and sending; idle_timeout for each wait on the server (headers, then every chunk)."""
+def _timeout(
+    timeout: float, idle_timeout: Optional[float], connect_timeout: Optional[float] = None
+) -> httpx.Timeout:
+    """timeout for sending (and connecting, unless connect_timeout is shorter: the client's short connect limit);
+    idle_timeout for each wait on the server (headers, then every chunk)."""
     read = idle_timeout if idle_timeout and idle_timeout > 0 else None
-    return httpx.Timeout(connect=timeout, read=read, write=timeout, pool=timeout)
+    connect = timeout if connect_timeout is None else min(connect_timeout, timeout)
+    return httpx.Timeout(connect=connect, read=read, write=timeout, pool=timeout)
 
 
 def _network_error(exc: httpx.HTTPError) -> NetworkError:
@@ -434,7 +442,7 @@ def _open_sync(
     http: Any, body: Dict[str, Any], timeout: httpx.Timeout
 ) -> Tuple[Any, httpx.Response]:
     """Open the stream, resending only a refusal that ran nothing. Returns (context manager, response)."""
-    attempt = 0
+    plan = ResendPlan(http.max_retries, http.busy_timeout)
     while True:
         cm = http._client.stream("POST", STREAM_PATH, json=body, headers=_STREAM_HEADERS, timeout=timeout)
         try:
@@ -454,11 +462,10 @@ def _open_sync(
                 exc = _network_error(e)
             finally:
                 cm.__exit__(None, None, None)
-        delay = retry_delay(exc, attempt, False) if attempt < http.max_retries else None
+        delay = plan.next_delay(exc, False)
         if delay is None:
             raise exc
         time.sleep(delay)
-        attempt += 1
 
 
 def _sync_events(
@@ -496,7 +503,7 @@ def _sync_events(
 async def _open_async(
     client: AsyncPiyAPIClient, body: Dict[str, Any], timeout: httpx.Timeout
 ) -> Tuple[Any, httpx.Response]:
-    attempt = 0
+    plan = ResendPlan(client.max_retries, client.busy_timeout)
     while True:
         cm = client._get_client().stream(
             "POST", STREAM_PATH, json=body, headers=_STREAM_HEADERS, timeout=timeout
@@ -518,11 +525,10 @@ async def _open_async(
                 exc = _network_error(e)
             finally:
                 await cm.__aexit__(None, None, None)
-        delay = retry_delay(exc, attempt, False) if attempt < client.max_retries else None
+        delay = plan.next_delay(exc, False)
         if delay is None:
             raise exc
         await asyncio.sleep(delay)
-        attempt += 1
 
 
 async def _async_events(
@@ -580,6 +586,7 @@ def ask_stream(
     idle_timeout: Optional[float] = DEFAULT_IDLE_TIMEOUT,
     extra: Optional[Dict[str, Any]] = None,
     end_user_id: Optional[str] = None,
+    also_search: Optional[List[str]] = None,
 ) -> AskStream:
     """Ask a question and receive the answer as it is written (POST /api/v1/ask/stream).
 
@@ -597,10 +604,11 @@ def ask_stream(
     body = ask_stream_body(
         query, limit, namespace, include_attributions, return_context_only, context_mode, max_context_tokens,
         top_k, include_deprecated, timezone, history, history_in_prompt, tokenizer, reader_class, purpose, extra,
-        resolve_end_user_id(end_user_id, getattr(self, "_end_user_id", None)),
+        resolve_end_user_id(end_user_id, getattr(self, "_end_user_id", None)), also_search,
     )
     http = self._http
-    return AskStream(_sync_events(http, body, _timeout(timeout or http.timeout, idle_timeout), idle_timeout))
+    limits = _timeout(timeout or http.timeout, idle_timeout, getattr(http, "connect_timeout", None))
+    return AskStream(_sync_events(http, body, limits, idle_timeout))
 
 
 def stream_answer(
@@ -654,15 +662,15 @@ def _aask_stream(
     idle_timeout: Optional[float] = DEFAULT_IDLE_TIMEOUT,
     extra: Optional[Dict[str, Any]] = None,
     end_user_id: Optional[str] = None,
+    also_search: Optional[List[str]] = None,
 ) -> AsyncAskStream:
     body = ask_stream_body(
         query, limit, namespace, include_attributions, return_context_only, context_mode, max_context_tokens,
         top_k, include_deprecated, timezone, history, history_in_prompt, tokenizer, reader_class, purpose, extra,
-        resolve_end_user_id(end_user_id, getattr(self, "_end_user_id", None)),
+        resolve_end_user_id(end_user_id, getattr(self, "_end_user_id", None)), also_search,
     )
-    return AsyncAskStream(
-        _async_events(self, body, _timeout(timeout or self.timeout, idle_timeout), idle_timeout)
-    )
+    limits = _timeout(timeout or self.timeout, idle_timeout, getattr(self, "connect_timeout", None))
+    return AsyncAskStream(_async_events(self, body, limits, idle_timeout))
 
 
 async def _call(callback: Optional[Callable[..., Any]], value: Any) -> None:

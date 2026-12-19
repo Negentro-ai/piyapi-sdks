@@ -477,7 +477,7 @@ def test_queue_full_503_waits_its_retry_after_then_resends_the_create(sleeps: Li
     server = Server({"POST /api/v1/memories": route})
     memory = sync_client(server).create_memory("hi")
     assert memory.id == MEMORY_A
-    assert sleeps == [30.0]
+    assert len(sleeps) == 1 and 30.0 <= sleeps[0] <= 35.0  # its Retry-After plus up to 5 s at random
     keys = {r.headers["Idempotency-Key"] for r in server.requests}
     assert len(server.requests) == 2 and len(keys) == 1
 
@@ -489,7 +489,7 @@ def test_queue_full_503_is_resent_even_for_a_post_that_is_not_replay_safe(sleeps
     )
     server = Server({"POST /api/v1/kg/ingest": route})
     assert sync_client(server).kg_ingest("Alice joined Acme")["success"] is True
-    assert sleeps == [5.0]
+    assert len(sleeps) == 1 and 5.0 <= sleeps[0] <= 10.0
 
 
 def test_queue_full_503_with_a_long_retry_after_raises_a_typed_error(sleeps: List[float]):

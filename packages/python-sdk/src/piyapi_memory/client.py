@@ -11,14 +11,21 @@ import httpx
 
 from piyapi_memory._end_user import check_end_user_id, resolve_end_user_id, with_end_user_metadata
 from piyapi_memory._list_params import (
+    also_search_list,
     fuzzy_search_body,
     list_memories_params,
     list_record_refs_params,
     ref_filter,
     refs_any_filter,
 )
-from piyapi_memory._retry import ANSWER_TIMEOUT_SECONDS, new_idempotency_key, trim_history
+from piyapi_memory._retry import (
+    ANSWER_TIMEOUT_SECONDS,
+    DEFAULT_BUSY_TIMEOUT,
+    new_idempotency_key,
+    trim_history,
+)
 from piyapi_memory._wire import (
+    DEFAULT_CONNECT_TIMEOUT,
     memory_create_body,
     parse_graph_stats,
     parse_memory_relationships,
@@ -97,6 +104,8 @@ class PiyAPIClient:
         client_name: Optional[str] = None,
         transport: Optional[httpx.BaseTransport] = None,
         end_user_id: Optional[str] = None,
+        connect_timeout: Optional[float] = DEFAULT_CONNECT_TIMEOUT,
+        busy_timeout: float = DEFAULT_BUSY_TIMEOUT,
     ) -> None:
         """
         Initialize the PiyAPI Memory client.
@@ -105,8 +114,7 @@ class PiyAPIClient:
             api_key: Your PiyAPI API key. If not provided, reads from PIYAPI_API_KEY env var.
             base_url: API base URL. Defaults to https://api.piyapi.cloud
             timeout: Request timeout in seconds. Defaults to 30.
-            max_retries: How many times a failed request may be resent (0 = never), so at most
-                max_retries + 1 attempts. Only failures that are safe to resend are resent: rate limits,
+            max_retries: How many times a failed request may be resent (0 = never). Only failures that are safe to resend are resent: rate limits,
                 refused-before-work 503s and refused connections always; timeouts and 5xx only for reads,
                 searches and de-duplicated creates; never a paid /ask answer. Defaults to 3.
             client_name: For integrations built on the SDK: "<name>/<version>", sent as X-PiyAPI-Client so
@@ -116,6 +124,13 @@ class PiyAPIClient:
                 several people's conversations are written to. create_memory and ingest_conversation set
                 metadata["end_user_id"] to it, and ask/ask_stream send it as end_user_id, unless the call names
                 its own. 1-200 characters after trimming. See "Shared namespaces" in the README.
+            connect_timeout: Seconds to open a connection (default 3), within `timeout`. A host name with several
+                addresses is tried one at a time; an unreachable address is left for the next after this long.
+                None connects under `timeout`.
+            busy_timeout: Seconds a call keeps trying while the server answers that it is busy (503 SERVER_BUSY or
+                EMBEDDING_QUEUE_FULL: refused before any work ran, nothing stored). Default 60. Within it the call is
+                sent again more than max_retries times if needed; max_retries resends are made even when it is
+                shorter. Lower it where someone is waiting for the answer.
         """
         self._http = HTTPClient(
             api_key=api_key,
@@ -124,6 +139,8 @@ class PiyAPIClient:
             max_retries=max_retries,
             client_name=client_name,
             transport=transport,
+            connect_timeout=connect_timeout,
+            busy_timeout=busy_timeout,
         )
         self._end_user_id: Optional[str] = (
             check_end_user_id(end_user_id, "end_user_id") if end_user_id is not None else None
@@ -148,6 +165,7 @@ class PiyAPIClient:
         invalid_at: Optional[str] = None,
         end_user_id: Optional[str] = None,
         refs: Optional[List[Dict[str, str]]] = None,
+        replaces: Optional[Dict[str, Any]] = None,
     ) -> Memory:
         """
         Create a new memory.
@@ -174,6 +192,9 @@ class PiyAPIClient:
             refs: Records in other systems this memory is about (at most 16), each
                 {"system": ..., "type": ..., "id": ...}, e.g. {"system": "jira", "type": "issue", "id": "PIY-123"}.
                 Stored as metadata["record_refs"]; search and ask can then be limited to one record with ref=.
+            replaces: The earlier memory or document this write replaces, {"id": <memory id>} or
+                {"ref": {"system": ..., "type": ..., "id": ...}} (every earlier memory of the namespace naming the
+                record). It is marked superseded, not deleted; memory.replaced says what was marked.
 
         Returns:
             The created Memory object.
@@ -204,6 +225,7 @@ class PiyAPIClient:
             valid_at=valid_at,
             invalid_at=invalid_at,
             refs=refs,
+            replaces=replaces,
         )
         # The server returns the existing memory for identical content in a namespace, so a
         # create resent after a lost response does not store it twice.
@@ -215,6 +237,8 @@ class PiyAPIClient:
         )
         # API returns {"memory": {...}} — extract the inner object
         memory_data = response.get("memory", response)
+        if isinstance(response.get("replaced"), dict):
+            memory_data = {**memory_data, "replaced": response["replaced"]}
         return Memory(**memory_data)
 
     def get_memory(self, memory_id: str) -> Memory:
@@ -1243,6 +1267,7 @@ class PiyAPIClient:
         provider: Optional[str] = None,
         base_url: Optional[str] = None,
         model: Optional[str] = None,
+        also_search: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
         Ask a question over your memories using RAG.
@@ -1270,6 +1295,10 @@ class PiyAPIClient:
                 only for retrieval, for a chat host that already sends those turns to its model.
             tokenizer: Whose tokens max_context_tokens counts: "claude" for a Claude reader.
             reader_class: "small" or "large" (a large reader gets deeper retrieval).
+            also_search: 1 to 4 short searches (300 characters each) your model wrote for this question in other words:
+                what it would need to know about the user to answer. For "recommend some publications": ["research
+                interests and fields of study"]. What they find is added to the context. Lean only. Servers from
+                18 Dec 2026; older ones ignore it.
             escalate: answers only: re-ask the server's stronger model when the answer says it does not
                 know or ends with an offer of more help (needs ASK_ESCALATION_MODEL on the server). None
                 keeps the server's default; False never escalates. The response then has "escalation".
@@ -1338,6 +1367,8 @@ class PiyAPIClient:
             data["tokenizer"] = tokenizer
         if reader_class:
             data["readerClass"] = reader_class
+        if also_search:
+            data["alsoSearch"] = also_search_list(also_search)
         if escalate is not None:
             data["escalate"] = escalate
         if purpose:
@@ -1689,6 +1720,11 @@ class PiyAPIClient:
         mode: str = "lean",
         ref: Optional[Dict[str, str]] = None,
         refs_any: Optional[List[Dict[str, Any]]] = None,
+        top_k: Optional[int] = None,
+        reader_class: Optional[str] = None,
+        as_of: Optional[str] = None,
+        query_date: Optional[str] = None,
+        also_search: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
         Retrieve memories with token budget.
@@ -1708,6 +1744,18 @@ class PiyAPIClient:
                 2026-11-28.
             refs_any: Several records: memories that reference at least one of them (1-50, each like ref; entries
                 from list_record_refs work as they are). With ref, both hold. Servers from 2026-11-28.
+            top_k: Lean only: memories to retrieve (1-50), as ask's top_k. None: lean picks the depth by question
+                (8 for lookups, 10 for time questions, 25 for counting ones). max_tokens stays the ceiling, so raise
+                it with a deeper read. Servers from 7 Dec 2026; older ones ignore it.
+            reader_class: Lean only: "small" or "large" (a large reader gets deeper retrieval), as ask's
+                reader_class. Servers from 7 Dec 2026; older ones ignore it.
+            also_search: Lean only: 1 to 4 short searches your model wrote for this question in other words, as ask's
+                also_search. Servers from 18 Dec 2026; older ones ignore it.
+            as_of: Lean only: the point in time to answer for (ISO 8601, e.g. "2025-06-01T00:00:00Z"). Only what was
+                true then comes back: a memory valid from that time or earlier and not yet invalidated at it. Servers
+                from 8 Dec 2026; older ones ignore it and return what is current.
+            query_date: Lean only: the day the question is asked on (e.g. "2023-05-20"), so "last month" counts back
+                from it rather than from the server's day. Servers from 8 Dec 2026; older ones ignore it.
 
         Returns:
             Dict with memories, token usage, and session info. In lean mode also abstain,
@@ -1729,6 +1777,17 @@ class PiyAPIClient:
             data["ref"] = ref_filter(ref)
         if refs_any is not None:
             data["refs_any"] = refs_any_filter(refs_any)
+        if top_k is not None:
+            data["top_k"] = top_k
+        if reader_class:
+            data["reader_class"] = reader_class
+        if also_search:
+            data["also_search"] = also_search_list(also_search)
+        # Lean's point in time and the question's day (servers from 8 Dec 2026; older ones ignore them).
+        if as_of:
+            data["as_of"] = as_of
+        if query_date:
+            data["query_date"] = query_date
         # With a context session the server records what it returned: a resend would drop those memories.
         return self._http.post(
             "/api/v1/context/retrieve", json=data, replay_safe=not (delta or context_session_id)
@@ -1914,6 +1973,42 @@ class PiyAPIClient:
         """
         return self._http.patch(
             f"/api/v1/documents/{document_id}/refs", json={"refs": refs_any_filter(refs)}
+        )
+
+    def memory_replaces(self, memory_id: str, replaces: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Mark what a memory already written replaces (POST /api/v1/memories/{id}/replaces): the same as `replaces` on
+        create_memory, for a retry after replaced["status"] == "failed" or when the older version is known only
+        later. Running it again changes nothing more. Servers from 2026-12-08.
+
+        Args:
+            memory_id: The newer memory.
+            replaces: {"id": <memory id>} or {"ref": {"system", "type"?, "id"}}.
+
+        Returns:
+            Dict with memory_id and replaced (status, count, documents, ids, skipped).
+        """
+        return self._http.post(
+            f"/api/v1/memories/{memory_id}/replaces", json={"replaces": replaces}, replay_safe=True
+        )
+
+    def document_replaces(self, document_id: str, replaces: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Say what an upload replaces (POST /api/v1/documents/{id}/replaces), once processing has made its chunks: what
+        it names is marked superseded by the upload's first chunk. Before processing has finished the server answers
+        409 DOCUMENT_NOT_PROCESSED; call again later. Running it twice changes nothing more. Servers from 2026-12-08.
+
+        Args:
+            document_id: The upload.
+            replaces: {"id": <memory id>} or {"ref": {"system", "type"?, "id"}}.
+
+        Returns:
+            Dict with document_id and replaced (status, count, documents, ids, skipped).
+        """
+        return self._http.post(
+            f"/api/v1/documents/{document_id}/replaces",
+            json={"replaces": replaces},
+            replay_safe=True,
         )
 
     def delete_document(

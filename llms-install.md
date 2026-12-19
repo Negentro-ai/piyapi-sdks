@@ -17,7 +17,7 @@ Replace `YOUR_PIYAPI_API_KEY` with the user's key.
   "mcpServers": {
     "piyapi": {
       "command": "npx",
-      "args": ["-y", "@piyapi/mcp-server@2.4.0"],
+      "args": ["-y", "@piyapi/mcp-server@2.5.0"],
       "env": {
         "PIYAPI_API_KEY": "YOUR_PIYAPI_API_KEY",
         "PIYAPI_MCP_PROFILE": "core"

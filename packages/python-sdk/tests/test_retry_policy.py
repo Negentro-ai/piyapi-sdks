@@ -68,7 +68,7 @@ def test_answer_not_resent_after_5xx_and_gets_a_long_timeout():
     with pytest.raises(ServerError):
         sync_client(t).ask("q")
     assert len(t.calls) == 1
-    assert t.calls[0]["timeout"] == 120.0
+    assert t.calls[0]["timeout"].read == 120.0 and t.calls[0]["timeout"].connect == 3.0
 
 
 @pytest.mark.parametrize(

@@ -59,6 +59,13 @@ class Memory(BaseModel):
     access_count: Optional[int] = Field(
         default=None, description="Number of times this memory has been accessed"
     )
+    replaced: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description=(
+            "On a create with replaces=: what was marked replaced "
+            "({status, count, documents, ids, skipped}); None otherwise"
+        ),
+    )
 
     @property
     def refs(self) -> List[Dict[str, str]]:
@@ -98,6 +105,13 @@ class MemoryCreate(BaseModel):
         description=(
             "Records in other systems this memory is about, each {'system', 'type', 'id'} "
             "(e.g. {'system': 'jira', 'type': 'issue', 'id': 'PIY-123'}); stored as metadata.record_refs"
+        ),
+    )
+    replaces: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description=(
+            "The earlier memory or document this write replaces: {'id': <memory id>} or "
+            "{'ref': {'system', 'type' (optional), 'id'}}; marked superseded, never deleted"
         ),
     )
 

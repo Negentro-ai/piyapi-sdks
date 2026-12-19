@@ -338,8 +338,8 @@ export class ServiceUnavailableError extends PiyAPIError {
 /**
  * 503 refused before any work ran: the overload guard (`SERVER_BUSY`) or a full embedding queue
  * (`EMBEDDING_QUEUE_FULL`). Nothing was stored, so the same request can be sent again after `retryAfter` seconds.
- * The SDK already waits and resends when `retryAfter` is 30 s or less; this error reaches you when the wait is
- * longer or the retries ran out.
+ * The SDK already waits and resends for up to a minute (`busyTimeout`) when `retryAfter` is 30 s or less; this error
+ * reaches you when the wait is longer or that time ran out.
  */
 export class ServiceBusyError extends ServiceUnavailableError {
   /** Seconds to wait before sending the same request again */

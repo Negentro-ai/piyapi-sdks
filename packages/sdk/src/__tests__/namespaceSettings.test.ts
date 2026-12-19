@@ -38,6 +38,14 @@ describe('namespace settings', () => {
     expect(calls[0]!.init.method).toBe('GET');
   });
 
+  it('getNamespaceIndexStatus reads GET /namespaces/:ns/index-status', async () => {
+    const calls = mockFetch(200, { namespace: 'ai.*', ready: false, building: ['per_turn'] });
+    const s = await client().getNamespaceIndexStatus('ai.*');
+    expect(s.ready).toBe(false);
+    expect(calls[0]!.url).toBe(`${baseUrl}/api/v1/namespaces/ai.*/index-status`);
+    expect(calls[0]!.init.method).toBe('GET');
+  });
+
   it('updateNamespaceSettings sends PATCH with the body; * is the account default', async () => {
     const calls = mockFetch(200, { namespace: '*', version: 2 });
     await client().updateNamespaceSettings('*', {

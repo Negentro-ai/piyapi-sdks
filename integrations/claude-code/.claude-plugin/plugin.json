@@ -1,6 +1,6 @@
 {
   "name": "piyapi-memory",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "Long-term memory for Claude Code through PiyAPI: recall decisions, preferences and project facts across sessions, and save new ones.",
   "author": {
     "name": "PiyAPI",
@@ -63,10 +63,10 @@
     "context_tokens": {
       "type": "number",
       "title": "Session-start memory budget (tokens)",
-      "description": "Most tokens of memory added at session start.",
+      "description": "Most tokens of memory added at session start. Claude Code takes about 2,500 at most (10,000 characters); a larger value is held to that.",
       "default": 1500,
       "min": 500,
-      "max": 8000,
+      "max": 2500,
       "required": false
     },
     "prompt_recall": {

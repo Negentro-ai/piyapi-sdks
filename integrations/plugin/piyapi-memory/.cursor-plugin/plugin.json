@@ -1,6 +1,6 @@
 {
   "name": "piyapi-memory",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "PiyAPI gives the agent long-term memory over MCP. It recalls people, projects, preferences and decisions from earlier sessions, saves new facts when you ask, and updates or forgets them on request. Sign in with your PiyAPI account (free at https://piyapi.cloud) when the app asks.",
   "author": {
     "name": "PiyAPI"

@@ -7,15 +7,14 @@
 import type { PiyAPIClientConfig, APIErrorResponse } from './types';
 import {
   PiyAPIError,
-  AuthenticationError,
   RateLimitError,
   TimeoutError,
   NetworkError,
   RequestAbortedError,
-  REFUSED_BEFORE_WORK,
   isUsageLimit,
   parseRetryAfter,
 } from './errors';
+import { ResendPlan, isServerBusy } from './resendPlan';
 import { CLIENT_NAME, VERSION } from './version';
 import { checkEndUserId } from './endUserId';
 
@@ -125,15 +124,6 @@ function abortedBy(signal: AbortSignal): RequestAbortedError {
   return new RequestAbortedError('The request was aborted', signal.reason);
 }
 
-/** A Retry-After longer than this goes back to the caller instead of blocking the call. */
-const MAX_RETRY_AFTER_MS = 30_000;
-
-/**
- * Server error codes never resent, even for a read, because a resend would most likely fail the same way: 503
- * SEARCH_TIMEOUT is POST /search/fuzzy stopped at its statement limit (the scope is too big for a trigram scan).
- */
-const NOT_RESENT: ReadonlySet<string> = new Set(['SEARCH_TIMEOUT']);
-
 /**
  * Connection errors raised before the request reached the server: always safe to resend. UND_ERR_CONNECT_TIMEOUT is
  * undici's connect timeout (the Python SDK resends httpx.ConnectTimeout the same way).
@@ -144,26 +134,6 @@ const CONNECT_FAILURES = new Set([
   'EAI_AGAIN',
   'UND_ERR_CONNECT_TIMEOUT',
 ]);
-
-/**
- * A 503 refused before any work ran, like a 429: the overload guard's SERVER_BUSY, or EMBEDDING_QUEUE_FULL (the
- * embedding backlog is at its cap; nothing was stored). Any other 503 may come after work ran.
- */
-function isServerBusy(error: unknown): error is PiyAPIError {
-  return (
-    error instanceof PiyAPIError && error.status === 503 && REFUSED_BEFORE_WORK.has(error.code)
-  );
-}
-
-/**
- * A resend that reached the server while the first request under its Idempotency-Key was still running: nothing
- * ran for it, and resending after Retry-After returns the first request's response.
- */
-function isIdempotencyInProgress(error: unknown): error is PiyAPIError {
-  return (
-    error instanceof PiyAPIError && error.status === 409 && error.code === 'IDEMPOTENCY_IN_PROGRESS'
-  );
-}
 
 /** Whether a failed attempt may have run on the server (its response was lost or it failed part-way). */
 function mayHaveRun(error: unknown): boolean {
@@ -199,6 +169,7 @@ export class HttpClient {
   private readonly timeout: number;
   private readonly maxRetries: number;
   private readonly retryDelay: number;
+  private readonly busyTimeout?: number;
   private readonly customHeaders: Record<string, string>;
   private readonly signal?: AbortSignal;
   /** The client's default end user (PiyAPIClientConfig.endUserId), checked and trimmed. */
@@ -210,6 +181,7 @@ export class HttpClient {
     this.timeout = config.timeout || 30000;
     this.maxRetries = config.maxRetries ?? 3;
     this.retryDelay = config.retryDelay || 1000;
+    this.busyTimeout = config.busyTimeout;
     this.customHeaders = config.headers || {};
     this.signal = config.signal;
     if (config.endUserId !== undefined) {
@@ -220,6 +192,15 @@ export class HttpClient {
   /** The client's request timeout in milliseconds */
   get defaultTimeout(): number {
     return this.timeout;
+  }
+
+  /** When one call is sent again; askStream opens its stream under the same rules. */
+  resendPlan(): ResendPlan {
+    return new ResendPlan({
+      maxRetries: this.maxRetries,
+      retryDelay: this.retryDelay,
+      busyTimeout: this.busyTimeout,
+    });
   }
 
   /**
@@ -296,7 +277,7 @@ export class HttpClient {
   }
 
   /**
-   * Execute request, retrying with exponential backoff where that is safe (see retryDelayFor)
+   * Execute request, resending it where that is safe (see ResendPlan)
    */
   private async executeWithRetry<T>(
     url: string,
@@ -306,7 +287,8 @@ export class HttpClient {
     signal?: AbortSignal
   ): Promise<T> {
     let earlierMayHaveRun = false;
-    for (let attempt = 0; ; attempt++) {
+    const plan = this.resendPlan();
+    for (;;) {
       try {
         return await this.attempt<T>(url, requestInit, timeout, signal);
       } catch (error) {
@@ -325,57 +307,13 @@ export class HttpClient {
           return undefined as T;
         }
         earlierMayHaveRun = earlierMayHaveRun || mayHaveRun(error);
-        const delay =
-          attempt < this.maxRetries ? this.retryDelayFor(error, attempt, replaySafe) : null;
+        const delay = plan.next(error, replaySafe);
         if (delay === null) {
           throw error;
         }
         await this.sleep(delay, signal);
       }
     }
-  }
-
-  /**
-   * Milliseconds to wait before resending, or null when the error goes to the caller now
-   */
-  private retryDelayFor(error: unknown, attempt: number, replaySafe: boolean): number | null {
-    if (error instanceof AuthenticationError) {
-      return null;
-    }
-    // A quota or budget does not reset in seconds.
-    if (error instanceof PiyAPIError && isUsageLimit(error)) {
-      return null;
-    }
-    // Refused, not run: safe to resend once the wait is over. A long wait is the caller's call.
-    if (error instanceof RateLimitError) {
-      const ms = error.retryAfter * 1000;
-      return ms <= MAX_RETRY_AFTER_MS ? ms : null;
-    }
-    // The overload guard refused it before any work ran, or the first attempt under this Idempotency-Key is
-    // still running (resending after the wait gets its response).
-    if (isServerBusy(error) || isIdempotencyInProgress(error)) {
-      const seconds = Number(error.details?.retryAfter);
-      const ms =
-        Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : this.calculateBackoff(attempt);
-      return ms <= MAX_RETRY_AFTER_MS ? ms : null;
-    }
-    // Never reached the server.
-    if (error instanceof NetworkError && error.details?.connectFailed === true) {
-      return this.calculateBackoff(attempt);
-    }
-    if (!replaySafe) {
-      return null;
-    }
-    if (error instanceof NetworkError || error instanceof TimeoutError) {
-      return this.calculateBackoff(attempt);
-    }
-    if (error instanceof PiyAPIError && NOT_RESENT.has(error.code)) {
-      return null;
-    }
-    if (error instanceof PiyAPIError && error.status !== undefined && error.status >= 500) {
-      return this.calculateBackoff(attempt);
-    }
-    return null;
   }
 
   /**
@@ -532,16 +470,6 @@ export class HttpClient {
     }
 
     return body as T;
-  }
-
-  /**
-   * Calculate exponential backoff delay
-   */
-  private calculateBackoff(attempt: number): number {
-    // Exponential backoff with jitter
-    const exponentialDelay = this.retryDelay * Math.pow(2, attempt);
-    const jitter = Math.random() * 0.3 * exponentialDelay;
-    return Math.min(exponentialDelay + jitter, 30000); // Cap at 30 seconds
   }
 
   /**

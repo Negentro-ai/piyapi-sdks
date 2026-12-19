@@ -39,6 +39,9 @@ for path in "${paths[@]}"; do
     --exclude .pytest_cache "$tmp/$path/" "$mirror/$path/"
 done
 
+# The Agent Memory Leaderboard adapter is kept in PiyAPI only: it is not an integration for users.
+rm -rf "$mirror/integrations/aml-leaderboard"
+
 short=$(git -C "$src" rev-parse --short "$commit")
 echo "Synced ${#paths[@]} folders from PiyAPI $short."
 git -C "$mirror" status --short -- packages integrations

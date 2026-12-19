@@ -327,8 +327,8 @@ async function run() {
       })
     );
     const coreTools = (await core.listTools()).tools.map((t) => t.name);
-    assert.strictEqual(coreTools.length, 6);
-    assert.ok(!coreTools.includes('memory_status'), 'core stays six tools');
+    assert.strictEqual(coreTools.length, 5);
+    assert.ok(!coreTools.includes('memory_status'), 'core stays five tools');
     assert.doesNotMatch(core.getInstructions() || '', /memory_status/);
     const stored = await core.callTool({
       name: 'store_memory',

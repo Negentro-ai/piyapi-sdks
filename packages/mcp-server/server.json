@@ -8,13 +8,13 @@
     "source": "github",
     "subfolder": "packages/mcp-server"
   },
-  "version": "2.4.1",
+  "version": "2.5.0",
   "websiteUrl": "https://www.negentro.tech",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@piyapi/mcp-server",
-      "version": "2.4.0",
+      "version": "2.5.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

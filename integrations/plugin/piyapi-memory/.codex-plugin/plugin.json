@@ -1,6 +1,6 @@
 {
   "name": "piyapi-memory",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "Long-term memory for Codex through PiyAPI (hosted MCP server and memory skill).",
   "author": {
     "name": "PiyAPI",

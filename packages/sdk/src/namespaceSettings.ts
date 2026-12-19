@@ -79,8 +79,43 @@ export interface NamespaceSettingsUpdate {
   reset?: NamespaceSettingField[];
 }
 
+/** One per-turn index of a namespace. */
+export interface UnitIndexStatus {
+  /** Memories in this index. */
+  indexed: number;
+  /** indexed / memories, 0 to 1. */
+  coverage: number;
+  /** The share searches wait for before they use this index. */
+  threshold: number;
+  in_use: boolean;
+}
+
+/** How far a namespace's search index has got (`getNamespaceIndexStatus`). */
+export interface NamespaceIndexStatus {
+  namespace: string;
+  memories: number;
+  counted: 'exact' | 'sampled';
+  /** Memories your client encrypted itself: never indexed. */
+  client_encrypted: number;
+  embeddings: { ready: number; pending: number; failed: number };
+  per_turn: UnitIndexStatus | null;
+  multilingual: UnitIndexStatus | null;
+  /** Waiting changes nothing more: ask now. */
+  ready: boolean;
+  building: Array<'embeddings' | 'per_turn' | 'multilingual'>;
+  checked_at: string;
+}
+
 declare module './client' {
   interface PiyAPIClient {
+    /**
+     * How far a namespace's search index has got ('ai.*' and '*' work too). Memories are stored at once but indexed in
+     * the background: after a large import, ask when `ready` is true. Servers from 18 Dec 2026; older ones answer 404.
+     */
+    getNamespaceIndexStatus(
+      namespace: string,
+      options?: CallOptions
+    ): Promise<NamespaceIndexStatus>;
     /** A namespace's settings ('*' = account default). */
     getNamespaceSettings(namespace: string, options?: CallOptions): Promise<NamespaceSettings>;
     /** Change a namespace's settings; needs the version you read. */
@@ -109,6 +144,18 @@ PiyAPIClient.prototype.getNamespaceSettings = function (
   return httpOf(this).request<NamespaceSettings>({
     method: 'GET',
     path: settingsPath(namespace),
+    ...pass(options),
+  });
+};
+
+PiyAPIClient.prototype.getNamespaceIndexStatus = function (
+  this: PiyAPIClient,
+  namespace: string,
+  options?: CallOptions
+) {
+  return httpOf(this).request<NamespaceIndexStatus>({
+    method: 'GET',
+    path: `/api/v1/namespaces/${encodeURIComponent(namespace)}/index-status`,
     ...pass(options),
   });
 };

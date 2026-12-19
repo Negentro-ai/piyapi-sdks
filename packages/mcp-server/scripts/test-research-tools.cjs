@@ -19,12 +19,12 @@ const dist = path.resolve(__dirname, '../dist');
 const A = '33333333-3333-4333-8333-333333333333';
 const LONG = `${'word '.repeat(30)}end`;
 
-function activeTools(env) {
+function activeTools(env, whole = false) {
   const out = execFileSync(
     'node',
     [
       '-e',
-      `process.stdout.write(JSON.stringify(require(${JSON.stringify(path.join(dist, 'index.js'))}).ACTIVE_TOOLS.map(t => t.name)))`,
+      `process.stdout.write(JSON.stringify(require(${JSON.stringify(path.join(dist, 'index.js'))}).ACTIVE_TOOLS${whole ? '' : '.map(t => t.name)'}))`,
     ],
     {
       env: { ...process.env, PIYAPI_MCP_PROFILE: '', PIYAPI_MCP_TOOLS: '', ...env },
@@ -39,10 +39,15 @@ async function run() {
   const full = activeTools({});
   assert.strictEqual(full.length, 63);
   assert.ok(!full.includes('search') && !full.includes('fetch'), 'search/fetch are opt-in');
-  assert.strictEqual(activeTools({ PIYAPI_MCP_PROFILE: 'core' }).length, 6);
+  assert.strictEqual(activeTools({ PIYAPI_MCP_PROFILE: 'core' }).length, 5);
+  assert.ok(
+    !activeTools({ PIYAPI_MCP_PROFILE: 'core' }).includes('ask_memory'),
+    'ask_memory left core'
+  );
+  assert.ok(full.includes('ask_memory'), 'the full profile keeps ask_memory');
   assert.deepStrictEqual(activeTools({ PIYAPI_MCP_PROFILE: 'research' }), ['search', 'fetch']);
   const both = activeTools({ PIYAPI_MCP_PROFILE: 'core, research' });
-  assert.strictEqual(both.length, 8);
+  assert.strictEqual(both.length, 7);
   assert.ok(both.includes('search') && both.includes('get_memory_context'));
   assert.deepStrictEqual(activeTools({ PIYAPI_MCP_TOOLS: 'fetch,store_memory' }).sort(), [
     'fetch',
@@ -53,6 +58,48 @@ async function run() {
     63,
     'unknown profile: full, as before'
   );
+  console.log('  [PASS]');
+
+  console.log('Test 1b: lean schemas for core and explicit lists; full keeps every parameter');
+  {
+    const props = (tools, name) =>
+      Object.keys(tools.find((t) => t.name === name).inputSchema.properties).sort();
+    const core = activeTools({ PIYAPI_MCP_PROFILE: 'core' }, true);
+    assert.deepStrictEqual(props(core, 'get_memory_context'), [
+      'also_search',
+      'namespace',
+      'query',
+      'timezone',
+      'top_k',
+    ]);
+    const del = core.find((t) => t.name === 'delete_memory').inputSchema;
+    assert.deepStrictEqual(Object.keys(del.properties), ['memory_id']);
+    assert.deepStrictEqual(del.required, ['memory_id']);
+    assert.deepStrictEqual(core.find((t) => t.name === 'update_memory').inputSchema.required, [
+      'memory_id',
+    ]);
+    // 12,190 characters before lean schemas (17 Dec 2026); the docs say about 1,000 tokens.
+    assert.ok(
+      JSON.stringify({ tools: core }).length < 4500,
+      'core tool list grew past ~1,100 tokens'
+    );
+    const hosted = activeTools(
+      {
+        PIYAPI_MCP_TOOLS:
+          'get_memory_context,search_memories,store_memory,update_memory,delete_memory,search,fetch',
+      },
+      true
+    );
+    assert.ok(!props(hosted, 'store_memory').includes('refs'), 'explicit lists are lean');
+    const fullTools = activeTools({}, true);
+    assert.ok(props(fullTools, 'store_memory').includes('refs'), 'full keeps refs');
+    assert.ok(props(fullTools, 'get_memory_context').includes('end_user_id'));
+    const coreFull = activeTools({ PIYAPI_MCP_PROFILE: 'core', PIYAPI_MCP_SCHEMAS: 'full' }, true);
+    assert.ok(
+      props(coreFull, 'get_memory_context').includes('end_user_id'),
+      'SCHEMAS=full restores'
+    );
+  }
   console.log('  [PASS]');
 
   console.log('Test 2: OAuth scope per tool');

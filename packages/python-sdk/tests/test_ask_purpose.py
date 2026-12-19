@@ -125,14 +125,14 @@ def test_explicit_return_context_only_false_is_sent_and_not_resent():
         sync_client(t).ask("q", purpose="agent", extra=extra)
     assert len(t.calls) == 1
     assert t.calls[0]["json"]["returnContextOnly"] is False
-    assert t.calls[0]["timeout"] == 120.0
+    assert t.calls[0]["timeout"].read == 120.0 and t.calls[0]["timeout"].connect == 3.0
 
     t = Transport(reply(502, {"message": "x"}))
     with _no_sleep(), pytest.raises(ServerError):
         asyncio.run(async_client(t).ask("q", purpose="agent", extra=extra))
     assert len(t.calls) == 1
     assert t.calls[0]["json"]["returnContextOnly"] is False
-    assert t.calls[0]["timeout"] == 120.0
+    assert t.calls[0]["timeout"].read == 120.0 and t.calls[0]["timeout"].connect == 3.0
 
 
 def test_agent_purpose_in_extra_gets_the_same_default():

@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "piyapi-memory"
-version = "0.4.0"
-description = "Official Python SDK for PiyAPI Memory - AI-native memory and context management"
+version = "0.5.0"
+description = "PiyAPI by Negentro: long-term memory for AI agents (Python SDK). 84.1% on BEAM-1M with Claude Sonnet 5.5 reading; 93.6% on LongMemEval-S; 97% fewer tokens than the full history."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.8"

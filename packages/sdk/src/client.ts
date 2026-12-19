@@ -10,6 +10,8 @@ import { refFilterOf, refsAnyOf } from './refFilter';
 import type {
   PiyAPIClientConfig,
   Memory,
+  ReplaceOutcome,
+  ReplacesTarget,
   CreateMemoryInput,
   UpdateMemoryInput,
   ListMemoriesOptions,
@@ -91,6 +93,11 @@ function callOptions(options: CallOptions): { signal?: AbortSignal; timeout?: nu
   if (options.signal !== undefined) out.signal = options.signal;
   if (options.timeout !== undefined) out.timeout = options.timeout;
   return out;
+}
+
+/** A time as the server reads it: a Date as ISO 8601, a string as given. */
+function isoOf(value: Date | string): string {
+  return value instanceof Date ? value.toISOString() : value;
 }
 
 /** Turns of history sent with ask(): the server reads the last 6. */
@@ -364,7 +371,7 @@ class MemoryOperations {
    * ```
    */
   async create(input: CreateMemoryInput, options: CallOptions = {}): Promise<Memory> {
-    const response = await this.http.request<{ memory: Memory }>({
+    const response = await this.http.request<{ memory: Memory; replaced?: ReplaceOutcome }>({
       method: 'POST',
       path: '/api/v1/memories',
       // The server returns the existing memory for identical content in a namespace, so a create
@@ -374,7 +381,38 @@ class MemoryOperations {
       body: withEndUser(input, this.http.endUserId, 'end_user_id'),
       ...callOptions(options),
     });
-    return response.memory;
+    return response.replaced
+      ? { ...response.memory, replaced: response.replaced }
+      : response.memory;
+  }
+
+  /**
+   * Mark what a memory already written replaces (POST /api/v1/memories/:id/replaces): the same as `replaces` on
+   * create, for a retry after `replaced.status === 'failed'` or when the older version is known only later. Running
+   * it again changes nothing more.
+   *
+   * @param id - The newer memory (UUID)
+   * @param replaces - What it replaces: `{ id }` or `{ ref }`
+   * @returns What was marked, and what was left and why
+   *
+   * @example
+   * ```typescript
+   * const { replaced } = await client.memories.replaces(v4.id, { ref: { system: 'sharepoint', id: '01ABC' } });
+   * ```
+   */
+  async replaces(
+    id: string,
+    replaces: ReplacesTarget,
+    options: CallOptions = {}
+  ): Promise<{ memory_id: string; replaced: ReplaceOutcome }> {
+    return this.http.request<{ memory_id: string; replaced: ReplaceOutcome }>({
+      method: 'POST',
+      path: `/api/v1/memories/${id}/replaces`,
+      // Idempotent on the server: memories already replaced are skipped.
+      replaySafe: true,
+      body: { replaces },
+      ...callOptions(options),
+    });
   }
 
   /**
@@ -1066,6 +1104,14 @@ class ContextOperations {
     if (options.format !== undefined) body.format = options.format;
     if (options.includeHeader !== undefined) body.include_header = options.includeHeader;
     if (options.customTemplate !== undefined) body.custom_template = options.customTemplate;
+    // Lean's depth, as /ask's topK and readerClass (servers from 7 Dec 2026; older ones ignore them).
+    if (options.topK !== undefined) body.top_k = options.topK;
+    if (options.readerClass !== undefined) body.reader_class = options.readerClass;
+    // The caller's own searches (servers from 18 Dec 2026; older ones ignore them).
+    if (options.alsoSearch !== undefined) body.also_search = options.alsoSearch;
+    // Lean's point in time and the question's day (servers from 8 Dec 2026; older ones ignore them).
+    if (options.asOf !== undefined) body.as_of = isoOf(options.asOf);
+    if (options.queryDate !== undefined) body.query_date = isoOf(options.queryDate);
     // One record's memories (lean only: the server refuses mode 'pipeline' with ref); server 2026-11-28+.
     if (options.ref !== undefined) body.ref = refFilterOf(options.ref);
     if (options.refsAny !== undefined) body.refs_any = refsAnyOf(options.refsAny);

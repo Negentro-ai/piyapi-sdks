@@ -17,7 +17,7 @@
  */
 import { PiyAPIClient } from './client';
 import type { HttpClient } from './http-client';
-import type { CallOptions, RecordRef } from './types';
+import type { CallOptions, RecordRef, ReplaceOutcome, ReplacesTarget } from './types';
 
 export interface UploadDocumentOptions extends CallOptions {
   /** Namespace for the chunk memories (server default "documents"). */
@@ -49,6 +49,13 @@ export interface DocumentRefsResult {
   memories_updated: number;
   /** The document's processing status when they were set. */
   processing_status: string | null;
+}
+
+/** POST /api/v1/documents/:documentId/replaces (servers from 2026-12-08). */
+export interface DocumentReplacesResult {
+  document_id: string;
+  /** What was marked replaced by the upload's first chunk, and what was left and why. */
+  replaced: ReplaceOutcome;
 }
 
 export interface DocumentUploadResult {
@@ -88,6 +95,20 @@ declare module './client' {
       refs: RecordRef[],
       options?: { signal?: AbortSignal; timeout?: number }
     ): Promise<DocumentRefsResult>;
+    /**
+     * Say what an upload replaces (POST /api/v1/documents/:documentId/replaces), once processing has made its chunks:
+     * the earlier document or memory (`{ id }`), or every earlier memory naming a record (`{ ref }`), is marked
+     * superseded by the upload's first chunk. Before processing has finished the server answers 409
+     * DOCUMENT_NOT_PROCESSED (PiyAPIError status 409); call again later. Running it twice changes nothing more.
+     * @param documentId The upload
+     * @param replaces What it replaces
+     * @param options Abort signal and timeout
+     */
+    documentReplaces(
+      documentId: string,
+      replaces: ReplacesTarget,
+      options?: { signal?: AbortSignal; timeout?: number }
+    ): Promise<DocumentReplacesResult>;
   }
 }
 
@@ -170,6 +191,23 @@ PiyAPIClient.prototype.setDocumentRefs = function (
     method: 'PATCH',
     path: `/api/v1/documents/${encodeURIComponent(documentId)}/refs`,
     body: { refs: refs.map((r) => ({ system: r.system, type: r.type, id: r.id })) },
+    ...(options.signal !== undefined ? { signal: options.signal } : {}),
+    ...(options.timeout !== undefined ? { timeout: options.timeout } : {}),
+  });
+};
+
+PiyAPIClient.prototype.documentReplaces = function (
+  this: PiyAPIClient,
+  documentId: string,
+  replaces: ReplacesTarget,
+  options: { signal?: AbortSignal; timeout?: number } = {}
+) {
+  return httpOf(this).request<DocumentReplacesResult>({
+    method: 'POST',
+    path: `/api/v1/documents/${encodeURIComponent(documentId)}/replaces`,
+    // Idempotent on the server: memories already replaced are skipped.
+    replaySafe: true,
+    body: { replaces },
     ...(options.signal !== undefined ? { signal: options.signal } : {}),
     ...(options.timeout !== undefined ? { timeout: options.timeout } : {}),
   });

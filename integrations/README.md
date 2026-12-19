@@ -17,7 +17,8 @@ replaces an existing `piyapi` entry without `--force`, and leaves files with com
 instead). `--dry-run` shows the change without writing. `--scope project` writes the project's file where the app has
 one. `--remote https://mcp.piyapi.cloud/mcp` points the app at the hosted endpoint instead of a local process.
 
-All configs use the **core** profile: 6 memory tools, about 700 tokens per turn instead of about 6,500 for all 54
+All configs use the **core** profile: 5 memory tools with short parameter lists, about 1,000 tokens per turn (3,903
+characters, measured 17 Dec 2026) instead of about 12,700 for all 63
 (`--profile full` for everything).
 
 ## Apps
@@ -85,7 +86,9 @@ npx -y @piyapi/mcp-server --http --host 127.0.0.1                               
 
   - Not yet tried inside ChatGPT or claude.ai themselves.
 
-- **The configs here pin `@piyapi/mcp-server@2.3.2`**, so every app runs the same tested build.
+- **The configs here pin `@piyapi/mcp-server@2.5.0`**, so every app runs the same tested build.
+  `npm run generate:integrations` in `packages/mcp-server` rewrites them for each release, and `npm test` there fails
+  when a file in this folder, this one included, names another version.
 - **The installer and `--http` need 2.2.0 or later.** 2.2.0 has been `latest` on npm since 2026-11-01, so
   `npx -y @piyapi/mcp-server` gets it; an older cached copy can be refreshed with `npx -y @piyapi/mcp-server@latest`.
 - **This folder is public** at [github.com/Negentro-ai/piyapi-sdks](https://github.com/Negentro-ai/piyapi-sdks/tree/main/integrations),

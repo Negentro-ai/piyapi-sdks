@@ -28,6 +28,26 @@ from piyapi_memory.exceptions import (
     ServiceBusyError,
     ValidationError,
 )
+
+# Connecting has its own short limit (3 Dec 2026). A host name with several addresses is tried one address at a time,
+# and an address whose connection attempts are dropped held the request for the whole timeout (30 s, 120 s for answers)
+# before the next address was tried: measured that day from India against one of api.piyapi.cloud's two edge addresses
+# (8 of 20 parallel connections timed out there, none on the other). With that address listed first, 13-16 of 20 fresh
+# requests took 31 s under the old setting; with a 4 s limit none took over 5.1 s. 3 s still leaves room for TCP and
+# TLS on a slow link; a limit hit there only moves on to the next address, and a request that never connected is
+# resent (_retry.py). Sending and reading keep the full timeout.
+DEFAULT_CONNECT_TIMEOUT = 3.0
+
+
+def request_timeout(
+    timeout: Optional[float], connect_timeout: Optional[float] = DEFAULT_CONNECT_TIMEOUT
+) -> "httpx.Timeout":
+    """The httpx timeout for a request: `timeout` for sending, reading and the connection pool, and `connect_timeout`
+    (never longer than `timeout`) for opening a connection. connect_timeout None connects under `timeout` too."""
+    if timeout is None:
+        return httpx.Timeout(None, connect=connect_timeout)
+    connect = timeout if connect_timeout is None else min(connect_timeout, timeout)
+    return httpx.Timeout(timeout, connect=connect)
 from piyapi_memory.models import (
     GraphStats,
     Memory,

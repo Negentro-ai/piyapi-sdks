@@ -11,7 +11,7 @@
       "name": "piyapi-memory",
       "source": "plugin/piyapi-memory",
       "description": "Long-term memory for agents",
-      "version": "2.4.0",
+      "version": "2.5.0",
       "homepage": "https://piyapi.cloud",
       "license": "MIT"
     }

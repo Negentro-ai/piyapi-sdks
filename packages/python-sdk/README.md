@@ -2,7 +2,7 @@
 
 Official Python SDK for [PiyAPI Memory](https://piyapi.cloud) - AI-native memory and context management for your applications.
 
-> **PiyAPI by Negentro** is the memory layer for AI agents: 84.1% on BEAM-1M, 93.6% on LongMemEval-S and 97% fewer tokens than the full history, with every answer [published](https://github.com/Negentro-ai/piyapi-benchmarks).
+> **PiyAPI by Negentro** is the memory layer for AI agents: 84.1% on BEAM-1M with Claude Sonnet 5.5 reading (mem0 reports 70.1% with gpt-5; with gpt-5 reading both systems' contexts on 100 questions, PiyAPI 80 and mem0 75 when the reader has room to finish, 64 and 75 within mem0's 4,096-token budget), 93.6% on LongMemEval-S and 97% fewer tokens than the full history, with every answer [published](https://github.com/Negentro-ai/piyapi-benchmarks).
 > [Start for free](https://piyapi.cloud) · [Docs](https://docs.negentro.tech) · [Benchmarks](https://www.negentro.tech/research)
 
 ## Installation
@@ -77,8 +77,9 @@ asyncio.run(main())
 - **Hybrid Search**: Combine semantic and keyword search (`keyword_search` is hybrid search with the semantic weight at 0)
 - **Namespaces**: Organize memories by user, project, or any grouping
 - **Metadata Filtering**: Filter search results by metadata
-- **Automatic Retry**: Resends only what is safe to resend: rate limits and "server busy" refusals (after the
-  server's Retry-After, up to 30 s), refused connections, and timeouts or 5xx on reads, searches and creates
+- **Automatic Retry**: Resends only what is safe to resend: "server busy" refusals (nothing was stored) for up to a
+  minute, rate limits (after the server's Retry-After, up to 30 s), refused connections, and timeouts or 5xx on
+  reads, searches and creates
 - **Type Safety**: Full type hints (`py.typed`) and Pydantic models
 
 ## API Reference
@@ -92,7 +93,9 @@ client = PiyAPIClient(
     api_key="your-api-key",
     base_url="https://api.piyapi.cloud",  # Optional, defaults to production
     timeout=30.0,  # Request timeout in seconds
-    max_retries=3,  # Resends after a failure that is safe to resend (0 = never); at most 4 attempts
+    connect_timeout=3.0,  # Seconds to open a connection; an unreachable address of the host is left for the next
+    max_retries=3,  # Resends after a failure that is safe to resend (0 = never)
+    busy_timeout=60.0,  # Seconds a call keeps trying while the server is busy; lower it where someone is waiting
 )
 ```
 
@@ -317,6 +320,21 @@ The signal is advisory: the context is returned either way. On held-out question
 not in memory, and also 1 of 130 whose answer is ("Which gym do I go to?" over "I train at Cult."), so do not throw
 the context away on it. Only `abstained` (no memory came back) means nothing matched. Answers, `context_mode="full"`
 and older servers send none of these fields.
+
+## Short plain answers, and answers no model wrote
+
+`answer_style: "brief"` asks for the answer alone, in one or two plain sentences, without markdown or quoted
+excerpts (lean, servers from 3 December 2026; same accuracy on 76 held-out questions, half the length). When no
+answering model could answer (an outage, a rate limit, the platform's daily budget), `ask()` still returns, with
+`degraded: True` and a list of the matching memories in `answer`; `no_model_answer()` tells the two apart:
+
+```python
+from piyapi_memory import no_model_answer
+
+r = client.ask("Which phone plan am I on?", extra={"answer_style": "brief"})
+if no_model_answer(r):
+    ...  # r["answer"] lists memories; answer from r["sources"] yourself, or ask again later
+```
 
 ## Answers with your own model key
 

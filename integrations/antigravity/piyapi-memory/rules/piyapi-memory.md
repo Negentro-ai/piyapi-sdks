@@ -8,15 +8,13 @@ description: PiyAPI long-term memory - when to recall, save, update and forget
 # PiyAPI memory
 
 You have long-term memory through the PiyAPI MCP server. Its tools: `get_memory_context`, `search_memories`,
-`store_memory`, `update_memory`, `delete_memory` and `ask_memory`.
+`store_memory`, `update_memory` and `delete_memory`.
 
 ## Recall before you answer
 
 - Before you answer about the user, their projects, past decisions, preferences or earlier conversations, call
   `get_memory_context` with the question. Answer from what it returns, and say so when it has nothing. Do not guess.
 - Use `search_memories` to list or browse memories, for example "everything about the billing service".
-- `ask_memory` makes PiyAPI write the answer with its own model, which costs more. Use it only when the user asks for
-  that.
 
 ## Remember what lasts
 

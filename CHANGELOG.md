@@ -2,6 +2,44 @@
 
 Every published version of the PiyAPI client libraries, newest first. Dates are publication dates on npm or PyPI.
 
+## 19 December 2026: your own searches, replacing old facts, and patience with a busy server
+
+| Package | Version |
+| --- | --- |
+| `@piyapi/sdk` | 1.3.0 |
+| `piyapi-memory` | 0.5.0 |
+| `@piyapi/mcp-server` | 2.5.0 |
+| `@piyapi/memory-widget` | 0.1.2 |
+
+No method or option was removed or renamed, and the MCP server still has all 63 tools.
+
+- **`@piyapi/sdk` and `piyapi-memory`, new:**
+  - `alsoSearch` / `also_search` on `ask()`, answer streams and context retrieval: up to four searches of your own,
+    run next to the question's, for a fact the question does not name.
+  - `replaces` when a memory is written, and `memories.replaces()` / `memory_replaces()` afterwards: the older
+    version is marked as superseded. For an uploaded document, `documentReplaces()` / `document_replaces()` once it
+    has been processed.
+  - `noModelAnswer()` / `no_model_answer()`: tells an answer written by a model from a list of memories returned
+    because no model could answer. `degradedReasons()` / `degraded_reasons()` gives the reasons.
+  - `getNamespaceIndexStatus()` / `get_namespace_index_status()`: whether what you just wrote is ready to be searched.
+  - `topK` / `top_k` and `readerClass` / `reader_class` on context retrieval.
+- **`@piyapi/sdk` and `piyapi-memory`, changed:** a request refused because the server is busy is sent again for up to
+  60 seconds, with the waits spread out, instead of three times. Nothing had run for such a request, so nothing is
+  stored twice. A call can therefore take up to a minute before it fails; `busyTimeout` / `busy_timeout` sets that
+  time, and 0 restores the old limit.
+- **`piyapi-memory`, changed:** opening a connection has its own limit of 3 seconds (`connect_timeout`), so an address
+  that does not answer is left for the next one instead of using up the whole request timeout.
+- **`@piyapi/mcp-server`:**
+  - The core profile has five tools with short parameter lists, about 1,000 tokens. `ask_memory` is in the full
+    profile. `PIYAPI_MCP_SCHEMAS=full` brings every parameter back.
+  - Memory added when a Claude Code or Codex session starts fits what each app shows its model. Claude Code replaced
+    longer text with a file path.
+  - `get_memory_context` takes `also_search`.
+  - `ask_memory` says when no model answered, and gives the memories instead.
+  - The HTTP server answers 401 to a key PiyAPI refuses, where it used to list its tools.
+- **`@piyapi/memory-widget`, changed:** `api-base` must be `https`, except on this machine (`localhost`): the widget
+  sends the end user's token with every call.
+
 ## 2 December 2026: your own model key on ask(), and the MCP server for Claude and ChatGPT apps
 
 | Package | Version |

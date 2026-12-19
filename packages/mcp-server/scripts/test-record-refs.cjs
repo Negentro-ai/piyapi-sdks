@@ -76,6 +76,23 @@ async function run() {
   assert.ok(!('refs' in last().body.memories[1]));
   console.log('  [PASS]');
 
+  console.log('Test 2b: store_memory declares and sends replaces (B1); a JSON string is parsed');
+  assert.strictEqual(
+    TOOLS.find((t) => t.name === 'store_memory').inputSchema.properties.replaces.type,
+    'object'
+  );
+  await handleToolCall('store_memory', {
+    content: 'v4',
+    refs: [shipment],
+    replaces: { ref: shipment },
+  });
+  assert.deepStrictEqual(last().body.replaces, { ref: shipment });
+  await handleToolCall('store_memory', { content: 'v5', replaces: JSON.stringify({ id: 'm0' }) });
+  assert.deepStrictEqual(last().body.replaces, { id: 'm0' });
+  await handleToolCall('store_memory', { content: 'no replaces' });
+  assert.ok(!('replaces' in last().body));
+  console.log('  [PASS]');
+
   console.log('Test 3: search_memories, get_memory_context and ask_memory send ref');
   await handleToolCall('search_memories', { query: 'status', ref: jira });
   assert.ok(last().url.endsWith('/search/hybrid'));

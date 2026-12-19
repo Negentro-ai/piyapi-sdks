@@ -24,6 +24,11 @@
  * OAuth access token, which is exchanged for an upstream token per caller. Protected-resource metadata is served at
  * /.well-known/oauth-protected-resource[/mcp], and a caller without a credential gets the 401 challenge that starts
  * sign-in. With OAuth on, the process key is never lent to a caller without a credential. API keys work as before.
+ *
+ * A caller's own key is checked with the API before it is served (keyCheck.ts, 14 Dec 2026): until then any bearer
+ * value got `initialize` and `tools/list` answered. A refused key gets the same 401 as a missing one, with
+ * error="invalid_token". The process key and OAuth access tokens are not checked here (the token exchange checks the
+ * latter).
  */
 
 import http from 'node:http';
@@ -33,6 +38,7 @@ import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 
 import { withApiKey } from './api-client.js';
+import { keyChecksEnabled, KeyValidator } from './keyCheck.js';
 import {
   bearerChallenge,
   isOAuthAccessToken,
@@ -66,6 +72,8 @@ export interface HttpServerOptions {
   requiredScope?: (toolName: string) => string | null;
   /** OpenAI's domain-verification token (PIYAPI_OPENAI_APPS_CHALLENGE), read at request time; unset: no such path. */
   openaiAppsChallenge?: () => string | undefined;
+  /** Checks callers' own keys with the API; null: no check. A KeyValidator by default unless PIYAPI_MCP_VALIDATE_KEYS=false. */
+  keyValidator?: KeyValidator | null;
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost', '[::1]']);
@@ -150,6 +158,36 @@ function decideKey(req: http.IncomingMessage, options: HttpServerOptions): KeyDe
   return { key: shared, shared: true };
 }
 
+/**
+ * The decision for a caller's own key after asking the API whether it works (keyCheck.ts): a refused key gets the 401
+ * a missing one gets, with error="invalid_token". The process key, and a key the API could not be asked about, pass.
+ * @param decision decideKey's decision
+ * @param validator The key checker, or null
+ * @param oauth OAuth settings, for the challenge
+ */
+async function checkedKey(
+  decision: KeyDecision,
+  validator: KeyValidator | null,
+  oauth: OAuthConfig | null | undefined
+): Promise<KeyDecision> {
+  if (!validator || 'error' in decision || decision.shared) {
+    return decision;
+  }
+  if ((await validator.check(decision.key)) !== 'invalid') {
+    return decision;
+  }
+  const description = 'The PiyAPI API key was refused (wrong, revoked or expired)';
+  return {
+    error: 401,
+    message: `${description}. Send a valid key: "Authorization: Bearer <key>" (or "X-API-Key: <key>"). Get one at https://piyapi.cloud.`,
+    headers: {
+      'WWW-Authenticate': oauth
+        ? bearerChallenge(oauth, { error: 'invalid_token', description })
+        : 'Bearer realm="PiyAPI", error="invalid_token"',
+    },
+  };
+}
+
 type CallerDecision =
   | {
       key: string;
@@ -170,7 +208,8 @@ type CallerDecision =
 async function decideCaller(
   req: http.IncomingMessage,
   options: HttpServerOptions,
-  exchanger: TokenExchanger | null
+  exchanger: TokenExchanger | null,
+  validator: KeyValidator | null
 ): Promise<CallerDecision> {
   const own = keyFromRequest(req);
   const oauth = options.oauth;
@@ -203,8 +242,8 @@ async function decideCaller(
       oauth: { scopes: result.scopes, subjectToken: own },
     };
   }
-  const decision = decideKey(req, options);
-  if ('error' in decision && decision.error === 401 && oauth) {
+  const decision = await checkedKey(decideKey(req, options), validator, oauth);
+  if ('error' in decision && decision.error === 401 && oauth && !keyFromRequest(req)) {
     return {
       error: 401,
       message:
@@ -316,6 +355,12 @@ export async function startHttpServer(options: HttpServerOptions): Promise<http.
   >();
   const oauth = options.oauth ?? null;
   const exchanger = oauth ? new TokenExchanger(oauth) : null;
+  const validator =
+    options.keyValidator !== undefined
+      ? options.keyValidator
+      : keyChecksEnabled()
+        ? new KeyValidator()
+        : null;
 
   const httpServer = http.createServer(async (req, res) => {
     const url = new URL(
@@ -382,7 +427,7 @@ export async function startHttpServer(options: HttpServerOptions): Promise<http.
           );
           return;
         }
-        const decision = await decideCaller(req, options, exchanger);
+        const decision = await decideCaller(req, options, exchanger, validator);
         if ('error' in decision) {
           rpcError(res, decision.error, decision.message, decision.headers ?? {});
           return;
@@ -436,7 +481,10 @@ export async function startHttpServer(options: HttpServerOptions): Promise<http.
           },
           subjectToken && exchanger
             ? { oauth: true, onUnauthorized: () => exchanger.invalidate(subjectToken) }
-            : {}
+            : validator && !decision.shared
+              ? // A key the API refuses now is asked about again on the next request.
+                { onUnauthorized: () => validator.forget(decision.key) }
+              : {}
         );
         return;
       }
@@ -451,7 +499,7 @@ export async function startHttpServer(options: HttpServerOptions): Promise<http.
           );
           return;
         }
-        const decision = decideKey(req, options);
+        const decision = await checkedKey(decideKey(req, options), validator, oauth);
         if ('error' in decision) {
           rpcError(res, decision.error, decision.message, decision.headers ?? {});
           return;

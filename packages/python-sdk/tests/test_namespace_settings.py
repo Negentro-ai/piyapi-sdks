@@ -30,6 +30,17 @@ def test_get_and_update_paths_and_body():
     }
 
 
+def test_index_status_path_in_both_clients():
+    client = make_client()
+    client._http.get.return_value = {"ready": False, "building": ["per_turn"]}
+    assert client.get_namespace_index_status("ai.*")["ready"] is False
+    assert client._http.get.call_args[0][0] == "/api/v1/namespaces/ai.*/index-status"
+    aclient = AsyncPiyAPIClient(api_key="pk_test_123", base_url="http://localhost:9")
+    aclient._make_request = AsyncMock(return_value={"ready": True})
+    asyncio.run(aclient.get_namespace_index_status("team:a"))
+    assert aclient._make_request.call_args[0][:2] == ("GET", "/api/v1/namespaces/team%3Aa/index-status")
+
+
 def test_none_is_sent_and_unset_is_left_out():
     client = make_client()
     client.update_namespace_settings("clinic", version=2, retention_days=None, reset=["policy_mode"])

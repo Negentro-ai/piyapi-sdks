@@ -47,6 +47,11 @@ export interface EndUserMemory {
   version: number;
   /** Holds personal or health data (detected at write, stored encrypted, or flagged by the namespace policy). */
   sensitive?: boolean;
+  /**
+   * The app encrypted this memory on the user's device, so the server cannot read it: `content` is "[encrypted]" (the
+   * export keeps the ciphertext). It can be forgotten, not corrected (400 NOT_EDITABLE).
+   */
+  encrypted?: boolean;
 }
 
 /** What the app set for this user's memory (GET /end-user/session `policy`). */
@@ -206,7 +211,14 @@ export class EndUserTokens {
 export class EndUserClient {
   private readonly http: HttpClient;
 
-  constructor(config: { token: string; baseUrl?: string; timeout?: number; maxRetries?: number }) {
+  constructor(config: {
+    token: string;
+    baseUrl?: string;
+    timeout?: number;
+    maxRetries?: number;
+    /** How long a call keeps trying while the server is busy, as in PiyAPIClientConfig. */
+    busyTimeout?: number;
+  }) {
     if (typeof config.token !== 'string' || !config.token.startsWith('pyeu_')) {
       // Never fall back to an API key from the environment: this client is for end-user tokens only.
       throw new Error('EndUserClient needs an end-user token (pyeu_...)');
@@ -216,6 +228,7 @@ export class EndUserClient {
       baseUrl: config.baseUrl,
       timeout: config.timeout,
       maxRetries: config.maxRetries,
+      busyTimeout: config.busyTimeout,
     });
   }
 

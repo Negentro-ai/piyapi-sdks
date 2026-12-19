@@ -176,12 +176,15 @@ def test_the_types_name_the_fields_the_server_sends():
         "top_keyword_score",
         "keyword_evidence",
         "scored_by",
+        "answer_slot",  # optional: set only when a missing person or kind of value made abstain true (3 Dec 2026)
     }
+    assert LeanRelevance.__optional_keys__ == frozenset({"answer_slot"})
     # The server's own field names (relevanceFields in leanRelevance.ts), when the repository is next to the package.
     repo = Path(__file__).resolve().parents[3]
     source = repo / "src" / "services" / "retrieval" / "leanRelevance.ts"
     if not source.exists():
         pytest.skip("server source not found (package used outside the repository)")
     body = source.read_text(encoding="utf-8").split("export function relevanceFields", 1)[1]
-    sent = set(re.findall(r"^\s*(\w+):", body, re.M))
+    # Plain fields, and fields added by a spread such as `...(x ? { answer_slot: x } : {})`.
+    sent = set(re.findall(r"^\s*(\w+):", body, re.M)) | set(re.findall(r"\{\s*(\w+):", body))
     assert set(AbstainSignal.__annotations__) | set(LeanRelevance.__annotations__) <= sent, sent

@@ -33,6 +33,14 @@ def refs_any_filter(refs: Any) -> Any:
     return refs
 
 
+def also_search_list(searches: Any) -> Any:
+    """An also_search list as the server takes it: a single string is a list of one, as on the server. Anything else is
+    sent as given, for the server to check (1 to 4 searches of 1 to 300 characters)."""
+    if isinstance(searches, str):
+        return [searches]
+    return list(searches) if isinstance(searches, tuple) else searches
+
+
 def record_refs_of(item: Any) -> List[Dict[str, str]]:
     """The records a memory names (its metadata["record_refs"]), read from whatever the API returned.
 

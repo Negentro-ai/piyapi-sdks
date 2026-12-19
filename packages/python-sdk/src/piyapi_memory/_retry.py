@@ -4,7 +4,8 @@ When the SDK resends a request (shared by the sync and async clients).
 A request is resent only when that cannot do harm or cost twice:
 - a 429 rate limit, or a 503 SERVER_BUSY / EMBEDDING_QUEUE_FULL (the server refused it, nothing ran), after its
   Retry-After when that is 30 seconds or less (a longer one goes back to the caller as the typed error, with
-  retry_after set);
+  retry_after set). A busy server's 503 is resent for up to busy_timeout (60 seconds), the rest at most max_retries
+  times (ResendPlan);
 - a 409 IDEMPOTENCY_IN_PROGRESS (the first request under that key is still running), after its Retry-After;
 - a connection that never reached the server;
 - a timeout, dropped connection or 5xx for a replay-safe request: GET, PUT, PATCH, DELETE, or a
@@ -17,6 +18,7 @@ stop the same way, after costing the database another 2 s.
 
 import random
 import re
+import time
 import uuid
 from typing import Dict, List, Optional
 
@@ -34,6 +36,10 @@ from piyapi_memory.exceptions import (
 
 # A longer Retry-After goes back to the caller instead of blocking the call.
 MAX_RETRY_AFTER_SECONDS = 30.0
+# How long a call keeps trying while the server answers that it is busy, unless busy_timeout says otherwise.
+DEFAULT_BUSY_TIMEOUT = 60.0
+# A busy refusal is resent after its Retry-After plus up to that long again, at most this much, at random.
+BUSY_SPREAD_SECONDS = 5.0
 # An answer waits on a model; other calls use the client's timeout.
 ANSWER_TIMEOUT_SECONDS = 120.0
 REPLAY_SAFE_METHODS = frozenset({"GET", "PUT", "PATCH", "DELETE"})
@@ -117,13 +123,14 @@ def trim_history(history: Optional[List[Dict[str, str]]]) -> Optional[List[Dict[
 
 
 def retry_delay(exc: Exception, attempt: int, replay_safe: bool) -> Optional[float]:
-    """Seconds to wait before resending, or None when the error goes to the caller now."""
+    """Seconds to wait before resending, or None when the error goes to the caller now (not for a busy refusal:
+    ResendPlan)."""
     if isinstance(exc, AuthenticationError):
         return None
     if isinstance(exc, PiyAPIError) and is_usage_limit(exc):
         return None
-    # Refused before any work ran (a rate limit or the overload guard): safe to resend after a short wait.
-    if isinstance(exc, RateLimitError) or is_server_busy(exc) or is_idempotency_in_progress(exc):
+    # Refused before any work ran, or the first request under this key is still running: safe after a short wait.
+    if isinstance(exc, RateLimitError) or is_idempotency_in_progress(exc):
         retry_after = getattr(exc, "retry_after", None)
         wait = float(retry_after) if retry_after is not None else backoff_seconds(attempt)
         return wait if wait <= MAX_RETRY_AFTER_SECONDS else None
@@ -137,3 +144,61 @@ def retry_delay(exc: Exception, attempt: int, replay_safe: bool) -> Optional[flo
     if replay_safe and isinstance(exc, (NetworkError, ServerError)):
         return backoff_seconds(attempt)
     return None
+
+
+class ResendPlan:
+    """When one call is sent again, and how long to wait first. One plan serves one call, in the sync and async
+    clients and when an answer stream is opened.
+
+    Two allowances, counted apart. Most failures are resent at most max_retries times. A refusal by a busy server
+    (nothing ran, and the server sheds load for seconds at a time) is resent until busy_timeout is used up, and at
+    least max_retries times. Before 19 Dec 2026 it had only the max_retries: four attempts exactly 2 s apart, against a
+    server refusing up to nine requests in ten, so an import during a busy spell lost about two writes in three, and
+    clients refused together came back together (REL-33). The same rules as the TypeScript SDK's resendPlan.ts.
+    """
+
+    def __init__(self, max_retries: int, busy_timeout: float = DEFAULT_BUSY_TIMEOUT) -> None:
+        self._max_retries = max_retries
+        self._busy_timeout = busy_timeout
+        self._resends = 0  # after a failure other than a busy refusal
+        self._busy_resends = 0
+        self._busy_since: Optional[float] = None
+        self._busy_waited = 0.0
+
+    def next_delay(self, exc: Exception, replay_safe: bool) -> Optional[float]:
+        """Seconds to wait before sending the request again, or None when the error goes to the caller now."""
+        if is_server_busy(exc):
+            return self._after_busy(exc)
+        if self._resends >= self._max_retries:
+            return None
+        delay = retry_delay(exc, self._resends, replay_safe)
+        if delay is not None:
+            self._resends += 1
+        return delay
+
+    def _after_busy(self, exc: Exception) -> Optional[float]:
+        if self._max_retries <= 0:
+            return None
+        retry_after = getattr(exc, "retry_after", None)
+        base = float(retry_after) if retry_after else backoff_seconds(self._busy_resends)
+        if base > MAX_RETRY_AFTER_SECONDS:
+            return None
+        delay = base + random.random() * min(base, BUSY_SPREAD_SECONDS)
+        now = time.monotonic()
+        if self._busy_since is None:
+            self._busy_since = now
+        # The waits asked for count too, so the allowance also ends where sleep is replaced and no time passes (tests).
+        used = max(now - self._busy_since, self._busy_waited)
+        if self._busy_resends >= self._max_retries and used + delay > self._busy_timeout:
+            return None
+        self._busy_resends += 1
+        self._busy_waited += delay
+        return delay
+
+
+def checked_busy_timeout(value: float) -> float:
+    """busy_timeout as a number of seconds, 0 or more."""
+    seconds = float(value)
+    if seconds != seconds:  # NaN
+        raise ValueError("busy_timeout must be a number of seconds")
+    return max(0.0, seconds)

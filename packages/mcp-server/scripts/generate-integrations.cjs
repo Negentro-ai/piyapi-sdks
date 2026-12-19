@@ -44,6 +44,52 @@ description: Use PiyAPI long-term memory. Recall before answering about the user
 <!-- ${GENERATED_NOTE} -->
 
 ${PROTOCOL_BODY}`;
+
+/**
+ * The protocol for plugins that reach the hosted server (mcp.piyapi.cloud, OAuth), the ones plugin directories list.
+ * Its store_memory saves what the user asked to remember (OAUTH_TOOL_DESCRIPTIONS in src/index.ts), so a skill telling
+ * the model to save lasting facts by itself contradicted the tool (Anthropic Software Directory Policy 1E and 1G;
+ * OpenAI plugin guidelines 3.4 and 6.4). Built from memory-protocol.md, so both say the same about recall and safety.
+ */
+function hostedProtocolBody() {
+  const swap = (text, from, to) => {
+    if (!text.includes(from)) {
+      throw new Error(
+        `memory-protocol.md changed: the hosted skill cannot find "${from.slice(0, 60)}"`
+      );
+    }
+    return text.replace(from, to);
+  };
+  const body = swap(PROTOCOL_BODY, '## Remember what lasts', '## Remember what lasts');
+  const remember = body.indexOf('## Remember what lasts');
+  const next = body.indexOf('\n## ', remember + 1);
+  if (remember < 0 || next < 0) {
+    throw new Error(
+      'memory-protocol.md changed: the hosted skill cannot find "## Remember what lasts"'
+    );
+  }
+  return (
+    body.slice(0, remember) +
+    `## Save what the user asks you to remember
+
+- When the user asks you to remember something, save it with \`store_memory\`: one fact per memory, in the user's
+  words. For a fact about a project, pass \`project\` (for example the repository name).
+- If a saved fact changed, correct it with \`update_memory\` when the user says so. If the user asks you to forget
+  something, find it with \`search_memories\` and remove it with \`delete_memory\`.
+- Never save secrets (passwords, API keys, tokens, card or account numbers), or private details about other people.
+` +
+    body.slice(next)
+  );
+}
+
+const HOSTED_MEMORY_SKILL = (name) => `---
+name: ${name}
+description: Use PiyAPI long-term memory. Recall saved memories before answering about the user, their projects, past decisions or preferences; save, update or delete memories when the user asks.
+---
+
+<!-- ${GENERATED_NOTE} -->
+
+${hostedProtocolBody()}`;
 const LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
   <rect width="256" height="256" rx="56" fill="#4f46e5"/>
   <circle cx="128" cy="128" r="72" fill="none" stroke="#ffffff" stroke-width="16"/>
@@ -127,10 +173,11 @@ const CLAUDE_USER_CONFIG = {
   context_tokens: {
     type: 'number',
     title: 'Session-start memory budget (tokens)',
-    description: 'Most tokens of memory added at session start.',
+    description:
+      'Most tokens of memory added at session start. Claude Code takes about 2,500 at most (10,000 characters); a larger value is held to that.',
     default: 1500,
     min: 500,
-    max: 8000,
+    max: 2500,
     required: false,
   },
   prompt_recall: {
@@ -244,6 +291,116 @@ add(
   })
 );
 
+// ── One plugin folder for the Cursor (Grok Build) and Codex marketplaces ────────────────────────
+// The hosted endpoint with no header: both apps sign in with MCP OAuth, so the repository holds no key and the
+// user pastes none. Formats: docs.grok.com/build/agents-window/reference/plugins (.cursor-plugin/plugin.json,
+// mcp.json) and developers.openai.com/plugins/build/plugins (.codex-plugin/plugin.json, .mcp.json,
+// .agents/plugins/marketplace.json), both read 17 Dec 2026. The marketplaces at the repository root are copies
+// made by piyapi-sdks' sync script, as for Claude Code.
+const PLUGIN_DIR = 'plugin/piyapi-memory';
+const PLUGIN_TEXT = {
+  short: 'Long-term memory for agents',
+  long:
+    'PiyAPI gives the agent long-term memory over MCP. It recalls people, projects, preferences and decisions from ' +
+    'earlier sessions, saves new facts when you ask, and updates or forgets them on request. Sign in with your ' +
+    'PiyAPI account (free at https://piyapi.cloud) when the app asks.',
+};
+add(
+  `${PLUGIN_DIR}/.cursor-plugin/plugin.json`,
+  json({
+    name: 'piyapi-memory',
+    version: pkg.version,
+    description: PLUGIN_TEXT.long,
+    author: { name: 'PiyAPI' },
+    homepage: 'https://piyapi.cloud',
+    repository: 'https://github.com/Negentro-ai/piyapi-sdks',
+    license: 'MIT',
+    keywords: ['memory', 'mcp', 'long-term-memory', 'agent-memory'],
+    logo: 'assets/logo.svg',
+    skills: './skills/',
+  })
+);
+add(`${PLUGIN_DIR}/mcp.json`, json({ mcpServers: { piyapi: { url: REMOTE_EXAMPLE } } }));
+add(
+  `${PLUGIN_DIR}/.codex-plugin/plugin.json`,
+  json({
+    name: 'piyapi-memory',
+    version: pkg.version,
+    description: 'Long-term memory for Codex through PiyAPI (hosted MCP server and memory skill).',
+    author: { name: 'PiyAPI', url: 'https://piyapi.cloud' },
+    homepage: 'https://piyapi.cloud',
+    repository: 'https://github.com/Negentro-ai/piyapi-sdks',
+    license: 'MIT',
+    skills: './skills/',
+    mcpServers: './.mcp.json',
+    interface: {
+      displayName: 'PiyAPI Memory',
+      shortDescription: PLUGIN_TEXT.short,
+      longDescription: PLUGIN_TEXT.long,
+      developerName: 'PiyAPI',
+      category: 'Productivity',
+      capabilities: [],
+      composerIcon: './assets/logo.svg',
+      logo: './assets/logo.svg',
+    },
+  })
+);
+add(
+  `${PLUGIN_DIR}/.mcp.json`,
+  json({
+    mcpServers: {
+      piyapi: {
+        url: REMOTE_EXAMPLE,
+        extensions: {
+          'com.openai': {
+            auth: {
+              type: 'oauth',
+              authorizationUrl: 'https://api.piyapi.cloud/oauth/authorize',
+              tokenUrl: 'https://api.piyapi.cloud/oauth/token',
+              registrationUrl: 'https://api.piyapi.cloud/oauth/register',
+              client: { mode: 'dcr' },
+            },
+          },
+        },
+      },
+    },
+  })
+);
+add(`${PLUGIN_DIR}/skills/memory/SKILL.md`, HOSTED_MEMORY_SKILL('memory'));
+add(`${PLUGIN_DIR}/assets/logo.svg`, LOGO_SVG);
+add(
+  '.cursor-plugin/marketplace.json',
+  json({
+    name: 'piyapi',
+    owner: { name: 'PiyAPI' },
+    metadata: { description: 'PiyAPI plugins: long-term memory for agents.' },
+    plugins: [
+      {
+        name: 'piyapi-memory',
+        source: PLUGIN_DIR,
+        description: PLUGIN_TEXT.short,
+        version: pkg.version,
+        homepage: 'https://piyapi.cloud',
+        license: 'MIT',
+      },
+    ],
+  })
+);
+add(
+  '.agents/plugins/marketplace.json',
+  json({
+    name: 'piyapi',
+    plugins: [
+      {
+        name: 'piyapi-memory',
+        source: { source: 'local', path: `./${PLUGIN_DIR}` },
+        policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
+        category: 'Productivity',
+      },
+    ],
+  })
+);
+
 // ── Claude Desktop: MCPB extension + plain config ───────────────────────────────────────────────
 add(
   'claude-desktop/manifest.json',
@@ -283,7 +440,7 @@ add(
       profile: {
         type: 'string',
         title: 'Tool set',
-        description: `"core" (6 memory tools, fewer tokens) or "full" (all ${TOOL_COUNT} tools).`,
+        description: `"core" (5 memory tools, about 1,000 tokens) or "full" (all ${TOOL_COUNT} tools).`,
         default: 'core',
         required: false,
       },

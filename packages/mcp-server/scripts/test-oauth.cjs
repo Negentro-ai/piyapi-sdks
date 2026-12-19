@@ -644,7 +644,6 @@ async function endToEnd() {
     assert.strictEqual(back.searchParams.get('iss'), state.issuer);
     const names = (await alice.listTools()).tools.map((t) => t.name).sort();
     assert.deepStrictEqual(names, [
-      'ask_memory',
       'delete_memory',
       'fetch',
       'get_memory_context',
@@ -720,7 +719,6 @@ async function endToEnd() {
       })
     );
     assert.deepStrictEqual((await reader.listTools()).tools.map((t) => t.name).sort(), [
-      'ask_memory',
       'fetch',
       'get_memory_context',
       'search',
@@ -875,13 +873,23 @@ async function endToEnd() {
         requestInit: { headers: { Authorization: 'Bearer sk_test_bob' } },
       })
     );
-    assert.strictEqual((await keyed.listTools()).tools.length, 8);
-    // An API key keeps the coding-agent wording.
-    assert.ok((keyed.getInstructions() || '').startsWith('PIYAPI COGNITIVE MEMORY PROTOCOL'));
+    assert.strictEqual((await keyed.listTools()).tools.length, 7);
+    // An API key keeps the coding-agent wording, which says what each tool does and never steers (17 Dec 2026).
+    const keyedInstructions = keyed.getInstructions() || '';
+    assert.ok(keyedInstructions.startsWith('PiyAPI memory tools:'), keyedInstructions);
+    assert.ok(!/PROTOCOL|FIRST|BEFORE|Call this first/.test(keyedInstructions), keyedInstructions);
     const keyedContext = (await keyed.listTools()).tools.find(
       (t) => t.name === 'get_memory_context'
     );
-    assert.ok(keyedContext.description.startsWith('Call this first'), keyedContext.description);
+    assert.ok(
+      keyedContext.description.startsWith('Returns the memories relevant'),
+      keyedContext.description
+    );
+    assert.ok(
+      !/call (?:this|it) first|before (?:answering|responding)/i.test(keyedContext.description) &&
+        !/\bFIRST\b/.test(keyedContext.description),
+      keyedContext.description
+    );
     await keyed.callTool({ name: 'search', arguments: { query: 'marker-bob' } });
     // An API key's context is unchanged: no default top_k, the API's own wording.
     const keyedAnswer = await keyed.callTool({
