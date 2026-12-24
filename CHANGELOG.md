@@ -2,6 +2,35 @@
 
 Every published version of the PiyAPI client libraries, newest first. Dates are publication dates on npm or PyPI.
 
+## 24 December 2026: the AI SDK and LlamaIndex add-ons understand follow-up questions
+
+| Package | Version |
+| --- | --- |
+| `@piyapi/ai-sdk` | 0.2.0 |
+| `piyapi-llamaindex` | 0.2.0 |
+
+No option was removed or renamed.
+
+- **Both, new:**
+  - The user's last three messages go with each lookup, so "When was that?" is searched together with what it refers to.
+    `historyMessages` / `history_messages` sets how many (0 to 6). The assistant's messages are never sent.
+  - `alsoSearch` / `also_search`: up to four extra searches in other words than the question.
+    `writeSearches(model)` / `write_searches(llm)` has a small model of yours write them, one short call per question.
+- **`@piyapi/ai-sdk`, new:**
+  - Memories stay on the message they were added to, through a tool loop and for the rest of a chat with Claude's signed
+    thinking. Claude's newest models refuse a chat whose earlier messages changed. The copy travels encrypted in the
+    reply's `providerMetadata.piyapi`; `keepMemories: false` turns this off.
+  - `saveMemory` takes `userSaid`, the user's own words, and stores them after the note.
+- **`@piyapi/ai-sdk`, changed:**
+  - `searchMemories` shows the model each memory once, as text. It used to get every memory twice, in `context` and in
+    `sources`: about 11,100 tokens for a search that now takes 3,700. Your app still receives `sources`; the model no
+    longer sees memory ids.
+  - The model is asked for two or three more searches with each `searchMemories` call.
+- **When you upgrade `@piyapi/ai-sdk`:**
+  - Pass your tools when you rebuild a saved chat: `convertToModelMessages(messages, { tools })`.
+  - The tools' definitions changed, and Claude's newest models check those too. A chat begun with 0.1.1 that holds
+    Claude's thinking can get a 400 error: start a new chat, or send its earlier messages without their reasoning parts.
+
 ## 19 December 2026: your own searches, replacing old facts, and patience with a busy server
 
 | Package | Version |

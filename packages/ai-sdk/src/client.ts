@@ -25,8 +25,17 @@ export interface PiyapiClientOptions {
 export class PiyapiError extends Error {
   /** HTTP status, when the server answered. */
   readonly status?: number;
-  /** `'MISSING_API_KEY'`, `'TIMEOUT'`, `'NETWORK'`, `'HTTP'` or `'BAD_RESPONSE'`. */
-  readonly code: 'MISSING_API_KEY' | 'TIMEOUT' | 'NETWORK' | 'HTTP' | 'BAD_RESPONSE';
+  /**
+   * `'MISSING_API_KEY'`, `'TIMEOUT'`, `'NETWORK'`, `'HTTP'` or `'BAD_RESPONSE'`; `'CARRIED_UNREADABLE'` when memories
+   * kept from earlier in a chat could not be read back (see `keepMemories`).
+   */
+  readonly code:
+    | 'MISSING_API_KEY'
+    | 'TIMEOUT'
+    | 'NETWORK'
+    | 'HTTP'
+    | 'BAD_RESPONSE'
+    | 'CARRIED_UNREADABLE';
   /** The parsed response body, when there was one. */
   readonly body?: unknown;
 
@@ -82,6 +91,8 @@ export interface PiyapiClient {
     body: Record<string, unknown>,
     options: { timeoutMs: number; signal?: AbortSignal }
   ): Promise<T>;
+  /** The API key in use now, or undefined when none is set. */
+  apiKey(): string | undefined;
   readonly timeoutMs: number;
   readonly writeTimeoutMs: number;
 }
@@ -95,13 +106,15 @@ export function createClient(options: PiyapiClientOptions = {}): PiyapiClient {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const writeTimeoutMs = options.writeTimeoutMs ?? DEFAULT_WRITE_TIMEOUT_MS;
 
+  // Read at call time: a module-level `piyapiMemory()` may be built before the environment is loaded.
+  const currentKey = () => options.apiKey ?? envApiKey();
+
   async function post<T>(
     path: string,
     body: Record<string, unknown>,
     { timeoutMs: limit, signal }: { timeoutMs: number; signal?: AbortSignal }
   ): Promise<T> {
-    // Read at call time: a module-level `piyapiMemory()` may be built before the environment is loaded.
-    const apiKey = options.apiKey ?? envApiKey();
+    const apiKey = currentKey();
     if (!apiKey) {
       throw new PiyapiError('PiyAPI API key missing: pass `apiKey` or set PIYAPI_API_KEY', {
         code: 'MISSING_API_KEY',
@@ -178,7 +191,7 @@ export function createClient(options: PiyapiClientOptions = {}): PiyapiClient {
     }
   }
 
-  return { post, timeoutMs, writeTimeoutMs };
+  return { post, apiKey: currentKey, timeoutMs, writeTimeoutMs };
 }
 
 function errorMessage(err: unknown): string {

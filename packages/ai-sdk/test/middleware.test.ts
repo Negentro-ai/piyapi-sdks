@@ -60,6 +60,8 @@ describe('piyapiMemory: context insertion', () => {
       query: 'Where do I live?',
       namespace: 'ns1',
       returnContextOnly: true,
+      history: [{ role: 'user', content: 'I moved to Lisbon last month.' }],
+      historyInPrompt: 'never',
     });
 
     // System prompt: byte-identical.
@@ -314,7 +316,7 @@ describe('piyapiMemory: namespace', () => {
 
   it('omits the namespace when none is set', async () => {
     const { fetch, calls } = mockFetch({ '/api/v1/ask': askAnswer('') });
-    await run(piyapiMemory({ apiKey: API_KEY, fetch }));
+    await run(piyapiMemory({ apiKey: API_KEY, fetch, historyMessages: 0 }));
     expect(calls[0].body).toEqual({ query: 'Where do I live?', returnContextOnly: true });
   });
 });
@@ -357,10 +359,10 @@ describe('piyapiMemory: remember', () => {
       '/api/v1/conversations/ingest': { success: true },
     });
     const bg = writes();
-    const mw = piyapiMemory({ apiKey: API_KEY, fetch, waitUntil: bg.waitUntil });
-    expect(mw.wrapGenerate).toBeUndefined();
-    expect(mw.wrapStream).toBeUndefined();
-    await run(mw);
+    await run(piyapiMemory({ apiKey: API_KEY, fetch, waitUntil: bg.waitUntil }));
+    const bare = piyapiMemory({ apiKey: API_KEY, fetch, keepMemories: false });
+    expect(bare.wrapGenerate).toBeUndefined();
+    expect(bare.wrapStream).toBeUndefined();
     await new Promise((r) => setTimeout(r, 20));
     expect(bg.pending).toHaveLength(0);
     expect(calls.map((c) => new URL(c.url).pathname)).toEqual(['/api/v1/ask']);

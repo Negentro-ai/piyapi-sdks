@@ -7,7 +7,17 @@ export {
   MAX_QUERY_CHARS,
   MAX_INGEST_MESSAGE_CHARS,
   DEFAULT_CACHE_TTL_MS,
+  DEFAULT_HISTORY_MESSAGES,
 } from './middleware';
+export {
+  writeSearches,
+  searchesPrompt,
+  parseSearches,
+  type AlsoSearchFn,
+  type AlsoSearchContext,
+  MAX_ALSO_SEARCH,
+  MAX_ALSO_SEARCH_CHARS,
+} from './searches';
 export {
   piyapiTools,
   type PiyapiToolsOptions,

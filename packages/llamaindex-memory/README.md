@@ -29,7 +29,7 @@ response = await agent.run("Which seat should I book?", memory=memory)
 `insert_method=InsertMethod.USER`) as `<memory><PiyAPIMemory>...</PiyAPIMemory></memory>`.
 
 Options: `PiyAPIMemoryBlock(name="PiyAPIMemory", namespace="default", api_key=None, base_url=None, timeout=4.0,
-max_context_tokens=None, fail_open=True, low_confidence_note=LOW_CONFIDENCE_NOTE, on_lookup=None, transport=None,
+max_context_tokens=None, history_messages=3, also_search=None, fail_open=True, low_confidence_note=LOW_CONFIDENCE_NOTE, on_lookup=None, transport=None,
 http_client=None, priority=0, accept_short_term_memory=True)`. `base_url` defaults to `PIYAPI_BASE_URL`, else `https://api.piyapi.cloud`; trailing
 slashes and a trailing `/api/v1` are removed. Every request sends `Authorization: Bearer <key>`,
 `Content-Type: application/json` and `X-PiyAPI-Client: piyapi-llamaindex/<version>`. The API key is left out of `repr`
@@ -37,13 +37,16 @@ and `model_dump`.
 
 ## What it sends
 
-| Block method     | PiyAPI request                                                                                                                                                                                            |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `aget(messages)` | `POST /api/v1/ask {query, namespace, returnContextOnly: true}` (plus `maxContextTokens` when set); returns the response's `context`, or `""` when `abstained` is true; a weak match adds one line (below) |
-| `aput(messages)` | `POST /api/v1/conversations/ingest {messages: [{role, content}], namespace}`; PiyAPI stores overlapping windows of the conversation as memories                                                           |
+| Block method     | PiyAPI request                                                                                                                                                                                                                                  |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aget(messages)` | `POST /api/v1/ask {query, namespace, returnContextOnly: true}` (plus `history`, `alsoSearch` and `maxContextTokens` when there are any); returns the response's `context`, or `""` when `abstained` is true; a weak match adds one line (below) |
+| `aput(messages)` | `POST /api/v1/conversations/ingest {messages: [{role, content}], namespace}`; PiyAPI stores overlapping windows of the conversation as memories                                                                                                 |
 
 - The query is the text of the latest user message (its text blocks joined). With no user text, nothing is sent and
   the block returns `""`. A query longer than PiyAPI's 2,000-character limit keeps its last 2,000 characters.
+- "When was that?" cannot be searched by itself, so the user's last three earlier messages go along as `history`
+  (`history_messages`, 0 to 6; each cut to 2,000 characters). PiyAPI uses them only when the latest message cannot be
+  understood alone, and never saves them as memories. The assistant's messages are never sent with a lookup.
 - Roles: `user` -> user; `assistant`, `chatbot`, `model` -> assistant; `system`, `developer` -> system; `tool`,
   `function` -> tool. Messages without text (empty, whitespace, only tool-call or image blocks) are skipped.
 - A message over 50,000 characters is sent as several messages with the same role; more than 500 messages are sent
@@ -51,6 +54,23 @@ and `model_dump`.
   block resumes from `next_message_index`, as the API asks.
 - `BaseMemoryBlock` has only async methods, so the block has no sync wrappers; `Memory.get()` / `Memory.put()` run
   the async ones for you.
+
+## Extra searches
+
+A request often depends on something it does not name: for "What should I cook tonight?" the memory that matters may say
+"I am allergic to nuts". `also_search` adds up to four short searches in other words, and what they find is added to the
+memories the question itself finds. `write_searches` has an LLM of yours write them:
+
+```python
+from piyapi_llamaindex import PiyAPIMemoryBlock, write_searches
+
+block = PiyAPIMemoryBlock(namespace="user-123", also_search=write_searches(small_llm))
+```
+
+That is one short extra model call per user message, before the lookup, on your key; the memories get longer as well.
+The searches are kept for the steps an agent takes on the same question. If the call fails or takes longer than
+`timeout`, that is logged and the lookup goes ahead without it. You can also pass your own function,
+`also_search(query, history) -> list[str]`; make it a coroutine function if it calls a model.
 
 ## When the memories may not answer
 
@@ -65,7 +85,7 @@ These memories may not answer this question (none matched it closely).
 The signal is advisory: it also flags some answerable questions (1 of 130 held out), so the context is never dropped on
 it; only `abstained` (no memory came back) gives `""`. `low_confidence_note="..."` changes the line, and `None` or `""`
 leaves it out. To see the signal yourself, pass `on_lookup`: it is called (or awaited, for a coroutine function) with
-each lookup's `query`, `namespace`, `context` and `sources`, plus `abstain`, `abstain_reason` and `relevance` when the
+each lookup's `query`, `namespace`, `context` and `sources`, `also_search` when extra searches were sent, plus `abstain`, `abstain_reason` and `relevance` when the
 server sent them. An error it raises is logged, never raised.
 
 ```python

@@ -1,8 +1,9 @@
 """PiyAPIMemoryBlock: a LlamaIndex ``Memory`` block that reads from and writes to PiyAPI.
 
 - ``aget(messages)``: the latest user message's text goes to ``POST /api/v1/ask {query, namespace,
-  returnContextOnly: true}``; the block returns the response's ``context`` (empty when PiyAPI abstained: no memory
-  came back). When PiyAPI's advisory abstain signal (servers from 2026-11-29) says the memories matched only weakly
+  returnContextOnly: true}``, with the user's earlier messages as ``history`` so that "When was that?" is understood
+  (``history_messages``) and any extra searches as ``alsoSearch`` (``also_search``); the block returns the response's
+  ``context`` (empty when PiyAPI abstained: no memory came back). When PiyAPI's advisory abstain signal (servers from 2026-11-29) says the memories matched only weakly
   (``abstain_reason: "LOW_CONFIDENCE_MATCH"``), the context is kept and ``low_confidence_note`` follows it;
   ``on_lookup`` receives each lookup's ``abstain``, ``abstain_reason`` and ``relevance``.
 - ``aput(messages)``: the messages ``Memory`` flushes from its short-term queue go to
@@ -21,12 +22,13 @@ import contextlib
 import inspect
 import logging
 import os
+import time
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 import httpx
 from llama_index.core.base.llms.types import ChatMessage
-from llama_index.core.bridge.pydantic import Field, model_validator
+from llama_index.core.bridge.pydantic import Field, PrivateAttr, model_validator
 from llama_index.core.memory import BaseMemoryBlock
 
 from piyapi_llamaindex._http import (
@@ -37,6 +39,7 @@ from piyapi_llamaindex._http import (
     resolve_api_key,
     validate_namespace,
 )
+from piyapi_llamaindex.searches import clean_searches, head_utf16
 
 logger = logging.getLogger("piyapi_llamaindex")
 
@@ -44,6 +47,11 @@ ASK_PATH = "/api/v1/ask"
 INGEST_PATH = "/api/v1/conversations/ingest"
 # Server limits (src/routes/ask.routes.ts, src/routes/conversationMessage.routes.ts), in UTF-16 units as zod counts.
 ASK_MAX_QUERY_CHARS = 2000
+# /ask reads the last six turns of `history`.
+ASK_MAX_HISTORY_MESSAGES = 6
+# An agent asks the block again after every tool step: the searches written for a question are kept this long, so that
+# they cost one model call and the question brings the same memories each time.
+SEARCHES_REUSE_SECONDS = 300
 INGEST_MAX_MESSAGES = 500
 INGEST_MAX_MESSAGE_CHARS = 50_000
 # Put after the context when PiyAPI says its memories matched the question only weakly. Advisory: the rule also flags
@@ -74,13 +82,20 @@ class PiyAPIMemoryBlock(BaseMemoryBlock[str]):
         base_url: API base URL (default: ``PIYAPI_BASE_URL``, else ``https://api.piyapi.cloud``).
         timeout: Seconds before a request is given up (default 4).
         max_context_tokens: Optional ceiling on the context /ask returns (``maxContextTokens``, 500-400,000).
+        history_messages: How many of the user's earlier messages go with the latest one (default 3, at most 6; 0 sends
+            it alone). PiyAPI uses them only when the latest message cannot be understood by itself ("When was that?").
+            The assistant's messages are never sent with a lookup.
+        also_search: Called with ``(query, history)``; returns up to four short searches in other words than the query,
+            for example ``write_searches(llm)``. What they find is added to the memories the query itself finds. A
+            coroutine function is awaited, for at most ``timeout`` seconds. When it fails, that is logged and the
+            lookup goes ahead without it.
         fail_open: Log errors and carry on (default True); False raises ``PiyAPIError``.
         low_confidence_note: The line put after the context when PiyAPI says its memories matched the question only
             weakly (``abstain_reason: "LOW_CONFIDENCE_MATCH"``). Default ``LOW_CONFIDENCE_NOTE``; None or "" leaves
             the context as it is. The context is returned either way.
         on_lookup: Called with what each /ask lookup returned: ``{"query", "namespace", "context", "sources"}`` plus
-            ``abstain``, ``abstain_reason`` and ``relevance`` when the server sent them. A coroutine function is
-            awaited. An error it raises is logged, never raised.
+            ``abstain``, ``abstain_reason`` and ``relevance`` when the server sent them, and ``also_search`` when
+            extra searches were sent. A coroutine function is awaited. An error it raises is logged, never raised.
         transport: An ``httpx.AsyncBaseTransport`` to send through instead of the network (tests, proxies).
         http_client: Your own ``httpx.AsyncClient`` to reuse connections; the block never closes it.
         priority / accept_short_term_memory: as in ``BaseMemoryBlock``.
@@ -98,6 +113,15 @@ class PiyAPIMemoryBlock(BaseMemoryBlock[str]):
     max_context_tokens: int | None = Field(
         default=None, ge=500, le=400_000, description="Ceiling on the context /ask returns, in tokens."
     )
+    history_messages: int = Field(
+        default=3,
+        ge=0,
+        le=ASK_MAX_HISTORY_MESSAGES,
+        description="How many of the user's earlier messages go with the latest one.",
+    )
+    also_search: Any = Field(
+        default=None, exclude=True, repr=False, description="Writes extra searches for a question: (query, history)."
+    )
     fail_open: bool = Field(default=True, description="Log PiyAPI errors and continue instead of raising.")
     low_confidence_note: str | None = Field(
         default=LOW_CONFIDENCE_NOTE,
@@ -108,6 +132,8 @@ class PiyAPIMemoryBlock(BaseMemoryBlock[str]):
     )
     transport: Any = Field(default=None, exclude=True, repr=False, description="httpx async transport.")
     http_client: Any = Field(default=None, exclude=True, repr=False, description="A caller-owned httpx.AsyncClient.")
+    # The last question's searches: (query, history), when they were written, and the searches.
+    _searches: tuple[tuple[str, tuple[str, ...]], float, list[str]] | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _configure(self) -> "PiyAPIMemoryBlock":
@@ -131,6 +157,14 @@ class PiyAPIMemoryBlock(BaseMemoryBlock[str]):
         }
         if self.max_context_tokens is not None:
             body["maxContextTokens"] = self.max_context_tokens
+        history = earlier_user_texts(messages or [], self.history_messages)
+        if history:
+            # The reader already sees the chat, so the turns only help the search.
+            body["history"] = [{"role": "user", "content": text} for text in history]
+            body["historyInPrompt"] = "never"
+        searches = await self._extra_searches(body["query"], history)
+        if searches:
+            body["alsoSearch"] = searches
         async with self._client() as client:
             data = await self._post(client, ASK_PATH, body, "ask")
         if data is None:
@@ -147,12 +181,32 @@ class PiyAPIMemoryBlock(BaseMemoryBlock[str]):
                     "namespace": self.namespace,
                     "context": context,
                     "sources": sources if isinstance(sources, list) else [],
+                    **({"also_search": searches} if searches else {}),
                     **signal,
                 }
             )
         if context.strip() and self.low_confidence_note and signal.get("abstain_reason") == "LOW_CONFIDENCE_MATCH":
             return f"{context}\n\n{self.low_confidence_note}"
         return context
+
+    async def _extra_searches(self, query: str, history: list[str]) -> list[str]:
+        """What ``also_search`` wrote for the question, or [] (none set, it failed, or it took too long)."""
+        if self.also_search is None:
+            return []
+        key = (query, tuple(history))
+        kept = self._searches
+        if kept is not None and kept[0] == key and time.monotonic() - kept[1] < SEARCHES_REUSE_SECONDS:
+            return kept[2]
+        searches: list[str] = []
+        try:
+            written = self.also_search(query, list(history))
+            if inspect.isawaitable(written):
+                written = await asyncio.wait_for(written, timeout=self.timeout)
+            searches = clean_searches(written, query)
+        except Exception as exc:  # noqa: BLE001 - a caller's callback must not break recall
+            logger.warning("PiyAPI also_search failed; searching without it: %r", exc)
+        self._searches = (key, time.monotonic(), searches)
+        return searches
 
     async def _report(self, lookup: dict[str, Any]) -> None:
         """Hand one lookup to ``on_lookup``; an error it raises is logged, never raised (the agent keeps working)."""
@@ -284,6 +338,13 @@ def latest_user_text(messages: Sequence[ChatMessage]) -> str:
             if text:
                 return text
     return ""
+
+
+def earlier_user_texts(messages: Sequence[ChatMessage], limit: int) -> list[str]:
+    """The user's messages before the latest one, oldest first: the last ``limit`` that have text."""
+    texts = [text for m in messages if role_of(m) == "user" and (text := text_of(m).strip())]
+    earlier = texts[:-1]
+    return [head_utf16(text, ASK_MAX_QUERY_CHARS) for text in earlier[-limit:]] if limit > 0 else []
 
 
 def ingest_messages(messages: Sequence[ChatMessage]) -> list[dict[str, str]]:

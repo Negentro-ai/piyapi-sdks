@@ -1,4 +1,11 @@
-import { generateText, stepCountIs, type Tool } from 'ai';
+import {
+  convertToModelMessages,
+  generateText,
+  type ModelMessage,
+  stepCountIs,
+  type Tool,
+  type UIMessage,
+} from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it } from 'vitest';
 
@@ -26,6 +33,7 @@ describe('piyapiTools: searchMemories', () => {
       query: 'Where do I live?',
       namespace: 'user-42',
       returnContextOnly: true,
+      fullReplies: 5,
       limit: 5,
     });
     expect(calls[0].headers).toMatchObject({
@@ -49,8 +57,27 @@ describe('piyapiTools: searchMemories', () => {
   it('omits limit when not given', async () => {
     const { fetch, calls } = mockFetch({ '/api/v1/ask': askAnswer('') });
     const out = await exec(piyapiTools({ apiKey: API_KEY, fetch }).searchMemories, { query: 'x' });
-    expect(calls[0].body).toEqual({ query: 'x', returnContextOnly: true });
+    expect(calls[0].body).toEqual({ query: 'x', returnContextOnly: true, fullReplies: 5 });
     expect(out).toEqual({ context: '', sources: [] });
+  });
+
+  it('sends the extra searches, cleaned; a bad list never fails the search', async () => {
+    const { fetch, calls } = mockFetch({ '/api/v1/ask': askAnswer('') });
+    const { searchMemories } = piyapiTools({ apiKey: API_KEY, fetch });
+    const sent = async (alsoSearch: unknown) => {
+      await exec(searchMemories, { query: 'gift for Ana', alsoSearch });
+      return calls[calls.length - 1].body.alsoSearch;
+    };
+    expect(await sent(['hobbies of Ana', 'birthday plans'])).toEqual([
+      'hobbies of Ana',
+      'birthday plans',
+    ]);
+    expect(await sent(['a', 'b', 'c', 'd', 'e', 'f'])).toEqual(['a', 'b', 'c', 'd']);
+    expect(await sent(['Gift for Ana', '', 'x'.repeat(400)])).toEqual(['x'.repeat(300)]);
+    expect(await sent('hobbies of Ana')).toEqual(['hobbies of Ana']);
+    for (const none of [[], null, 5, {}, [1, null]]) {
+      expect(await sent(none)).toBeUndefined();
+    }
   });
 
   it('rejects invalid input without calling the server', async () => {
@@ -178,6 +205,30 @@ describe('piyapiTools: saveMemory', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("saves the user's own words after the note, once, and never fails because of them", async () => {
+    const { fetch, calls } = mockFetch({ '/api/v1/memories': { id: 'm' } });
+    const { saveMemory } = piyapiTools({ apiKey: API_KEY, fetch });
+    const saved = async (input: unknown) => {
+      await exec(saveMemory, input);
+      return (calls.at(-1)?.body as { content: string }).content;
+    };
+    const said = 'Kibo sees Dr. Lin on 4 May,\n  not the 3rd.';
+    expect(await saved({ content: 'Vet visit moved', userSaid: said })).toBe(
+      `Vet visit moved\n\n${said}`
+    );
+    expect(await saved({ content: 'Dr. Lin on 4 May', userSaid: said })).toBe(said);
+    const whole = `Vet: ${said.replace(/\s+/g, ' ')}`;
+    expect(await saved({ content: whole, userSaid: said })).toBe(whole);
+    for (const none of ['', '  ', undefined, null]) {
+      expect(await saved({ content: 'found in the code', userSaid: none })).toBe(
+        'found in the code'
+      );
+    }
+    expect(await saved({ content: 'log', userSaid: `${'w'.repeat(1999)}😀tail` })).toBe(
+      `log\n\n${'w'.repeat(1999)}😀`
+    );
+  });
+
   it('uses the base URL and the environment key', async () => {
     const previous = process.env.PIYAPI_API_KEY;
     process.env.PIYAPI_API_KEY = 'pk_env';
@@ -226,7 +277,11 @@ describe('piyapiTools: inside generateText', () => {
 
     expect(result.text).toBe('You live in Lisbon.');
     expect(calls).toHaveLength(1);
-    expect(calls[0].body).toEqual({ query: 'home city', returnContextOnly: true });
+    expect(calls[0].body).toEqual({
+      query: 'home city',
+      returnContextOnly: true,
+      fullReplies: 5,
+    });
     // The tool's tool definition reached the model, and the tool result went back in the second call.
     expect(model.doGenerateCalls[0].tools?.map((t) => t.name).sort()).toEqual([
       'saveMemory',
@@ -234,6 +289,81 @@ describe('piyapiTools: inside generateText', () => {
     ]);
     const toolMessage = model.doGenerateCalls[1].prompt.find((m) => m.role === 'tool');
     expect(JSON.stringify(toolMessage)).toContain('User lives in Lisbon');
+  });
+
+  it('asks the model for extra searches and runs what it wrote, even too many', async () => {
+    const { fetch, calls } = mockFetch({ '/api/v1/ask': askAnswer(CONTEXT) });
+    const written = ['a', 'b', 'c', 'd', 'e'];
+    const model = new MockLanguageModelV4({
+      doGenerate: [
+        {
+          content: [
+            {
+              type: 'tool-call',
+              toolCallId: 'c1',
+              toolName: 'searchMemories',
+              input: JSON.stringify({ query: 'home city', alsoSearch: written, limit: null }),
+            },
+          ],
+          finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+          usage: textResult('').usage,
+          warnings: [],
+        },
+        textResult('You live in Lisbon.'),
+      ],
+    });
+    await generateText({
+      model,
+      tools: piyapiTools({ apiKey: API_KEY, fetch }),
+      stopWhen: stepCountIs(3),
+      prompt: 'Where do I live?',
+    });
+    const offered = model.doGenerateCalls[0].tools?.find((t) => t.name === 'searchMemories') as {
+      inputSchema: { properties: Record<string, unknown>; required: string[] };
+    };
+    expect(offered.inputSchema.required).toEqual(['query', 'alsoSearch']);
+    expect(Object.keys(offered.inputSchema.properties)).toEqual(['query', 'alsoSearch', 'limit']);
+    expect(calls.map((c) => c.body)).toEqual([
+      {
+        query: 'home city',
+        returnContextOnly: true,
+        fullReplies: 5,
+        alsoSearch: ['a', 'b', 'c', 'd'],
+      },
+    ]);
+  });
+
+  it("asks the model for the user's words, and saves a call without them", async () => {
+    const { fetch, calls } = mockFetch({ '/api/v1/memories': { id: 'm' } });
+    const model = new MockLanguageModelV4({
+      doGenerate: [
+        {
+          content: [
+            {
+              type: 'tool-call',
+              toolCallId: 'c1',
+              toolName: 'saveMemory',
+              input: '{"content":"Prefers window seats"}',
+            },
+          ],
+          finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+          usage: textResult('').usage,
+          warnings: [],
+        },
+        textResult('Saved.'),
+      ],
+    });
+    await generateText({
+      model,
+      tools: piyapiTools({ apiKey: API_KEY, fetch }),
+      stopWhen: stepCountIs(3),
+      prompt: 'I prefer window seats',
+    });
+    const offered = model.doGenerateCalls[0].tools?.find((t) => t.name === 'saveMemory') as {
+      inputSchema: { required: string[] };
+    };
+    expect(offered.inputSchema.required).toEqual(['content', 'userSaid']);
+    expect(calls.map((c) => c.body)).toEqual([{ content: 'Prefers window seats' }]);
   });
 
   it('does not call the server when the model sends invalid input', async () => {
@@ -265,5 +395,90 @@ describe('piyapiTools: inside generateText', () => {
     expect(calls).toHaveLength(0);
     const first = result.steps[0].content.map((p) => p.type);
     expect(first).toContain('tool-error');
+  });
+});
+
+describe('searchMemories: what the model reads', () => {
+  const NOTE = { abstain: true, abstain_reason: 'LOW_CONFIDENCE_MATCH' };
+
+  /** One search inside generateText: the tool result the model got, and what the app got. */
+  async function search(answer: object) {
+    const model = new MockLanguageModelV4({
+      doGenerate: [
+        {
+          content: [
+            {
+              type: 'tool-call',
+              toolCallId: 'c1',
+              toolName: 'searchMemories',
+              input: '{"query":"home city","alsoSearch":[]}',
+            },
+          ],
+          finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+          usage: textResult('').usage,
+          warnings: [],
+        },
+        textResult('You live in Lisbon.'),
+      ],
+    });
+    const { fetch } = mockFetch({ '/api/v1/ask': answer });
+    const tools = piyapiTools({ apiKey: API_KEY, fetch });
+    const result = await generateText({
+      model,
+      tools,
+      stopWhen: stepCountIs(3),
+      prompt: 'Where do I live?',
+    });
+    return {
+      tools,
+      read: toolOutput(model.doGenerateCalls[1].prompt as ModelMessage[]),
+      kept: result.steps[0].toolResults[0].output,
+    };
+  }
+
+  function toolOutput(messages: ModelMessage[]): unknown {
+    const message = messages.find((m) => m.role === 'tool');
+    const part = message?.content[0];
+    return part && typeof part === 'object' && 'output' in part ? part.output : undefined;
+  }
+
+  it('is the context as text, each memory once; the app still gets the sources', async () => {
+    const { read, kept } = await search(askAnswer(CONTEXT));
+    expect(read).toEqual({ type: 'text', value: CONTEXT });
+    expect(kept).toMatchObject({ context: CONTEXT, sources: [{ memoryId: 'mem_1' }] });
+  });
+
+  it('ends with the note when the match was weak', async () => {
+    const { read } = await search(askAnswer(CONTEXT, NOTE));
+    expect(read).toEqual({ type: 'text', value: `${CONTEXT}\n\n${LOW_CONFIDENCE_NOTE}` });
+  });
+
+  it('says so when nothing was found', async () => {
+    const { read } = await search(askAnswer(''));
+    expect(read).toEqual({ type: 'text', value: 'No memories matched this search.' });
+  });
+
+  it('is the same text again when a saved chat is rebuilt with the tools', async () => {
+    const { tools, read, kept } = await search(askAnswer(CONTEXT, NOTE));
+    const saved = JSON.parse(
+      JSON.stringify([
+        {
+          id: 'a1',
+          role: 'assistant',
+          parts: [
+            {
+              type: 'tool-searchMemories',
+              toolCallId: 'c1',
+              state: 'output-available',
+              input: { query: 'home city' },
+              output: kept,
+            },
+          ],
+        },
+      ])
+    ) as UIMessage[];
+    expect(toolOutput(await convertToModelMessages(saved, { tools }))).toEqual(read);
+    // Without `tools` the AI SDK cannot know the text and sends the whole output; the README says to pass them.
+    expect(toolOutput(await convertToModelMessages(saved))).toEqual({ type: 'json', value: kept });
   });
 });

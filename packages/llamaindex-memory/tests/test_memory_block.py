@@ -86,7 +86,13 @@ async def test_aget_asks_with_the_latest_user_message(api):
     context = await block.aget(history, session_id="s1")
     assert context == "[2026-11-01] User prefers window seats."
     assert api.bodies("/api/v1/ask") == [
-        {"query": "Which seat should I book?", "namespace": "llama-test", "returnContextOnly": True}
+        {
+            "query": "Which seat should I book?",
+            "namespace": "llama-test",
+            "returnContextOnly": True,
+            "history": [{"role": "user", "content": "I am flying to Lisbon."}],
+            "historyInPrompt": "never",
+        }
     ]
 
 
@@ -399,7 +405,7 @@ async def test_headers_on_every_request(api):
         assert request.headers["content-type"] == "application/json"
         assert request.headers["x-piyapi-client"] == f"piyapi-llamaindex/{__version__}"
         assert request.headers["x-piyapi-channel"] == "sdk"
-    assert __version__ == "0.1.1"
+    assert __version__ == "0.2.0"
 
 
 @pytest.mark.parametrize(

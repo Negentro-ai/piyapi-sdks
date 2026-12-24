@@ -9,12 +9,12 @@ PiyAPI checkout, then sync the mirror.
 | --- | --- | --- |
 | `@piyapi/sdk` | npm | 1.3.0 |
 | `@piyapi/mcp-server` | npm | 2.5.0 |
-| `@piyapi/ai-sdk` | npm | 0.1.1 |
+| `@piyapi/ai-sdk` | npm | 0.2.0 |
 | `@piyapi/memory-widget` | npm | 0.1.2 |
 | `piyapi-memory` | PyPI | 0.5.0 |
 | `piyapi-langchain` | PyPI | 0.1.1 |
 | `piyapi-langgraph` | PyPI | 0.1.1 |
-| `piyapi-llamaindex` | PyPI | 0.1.1 |
+| `piyapi-llamaindex` | PyPI | 0.2.0 |
 
 All eight were first published on 2 December 2026, and patched the same day: licence text in every package, accurate
 MCP figures and tool titles, type definitions for the widget, and no Pydantic deprecation warning. The first
