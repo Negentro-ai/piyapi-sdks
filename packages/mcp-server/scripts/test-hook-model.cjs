@@ -20,7 +20,12 @@ const path = require('path');
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'piyapi-model-'));
 for (const k of Object.keys(process.env)) {
-  if (/^(PIYAPI_(?!SIM_)|CLAUDE|CODEX|CI$)/.test(k)) delete process.env[k];
+  // The CI names as well (inCI in the hook): a hook that runs in CI saves nothing, so on GitHub every turn was "lost".
+  if (
+    /^(PIYAPI_(?!SIM_)|CLAUDE|CODEX|(CI|GITHUB_ACTIONS|GITLAB_CI|BUILDKITE|CIRCLECI|JENKINS_URL|TF_BUILD)$)/.test(k)
+  ) {
+    delete process.env[k];
+  }
 }
 process.env.HOME = TMP;
 process.env.PIYAPI_BASE_URL = 'https://api.test';

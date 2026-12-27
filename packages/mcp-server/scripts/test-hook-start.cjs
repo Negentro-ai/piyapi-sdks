@@ -58,6 +58,8 @@ const server = http.createServer((req, res) => {
   });
 });
 let BASE = '';
+/** The same answers at another address: to the hook, another server. */
+let OTHER_BASE = '';
 
 /** One session start in a home of its own unless `o.home` is given; returns { json, home, ms }. */
 function start(o = {}) {
@@ -180,7 +182,7 @@ const tests = {
       dir,
       home,
       key: 'slow',
-      base: BASE.replace('127.0.0.1', 'localhost'),
+      base: OTHER_BASE,
     });
     assert.strictEqual(other.json.systemMessage, loaded, 'another server is waited for in full');
 
@@ -469,6 +471,11 @@ const tests = {
 async function run() {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   BASE = `http://127.0.0.1:${server.address().port}`;
+  // A second port, not the name localhost: Node 18 looks for that at ::1 first, where nothing listens.
+  const twin = http.createServer((req, res) => server.emit('request', req, res));
+  await new Promise((r) => twin.listen(0, '127.0.0.1', r));
+  twin.unref();
+  OTHER_BASE = `http://127.0.0.1:${twin.address().port}`;
   const dir = repo('https://github.com/Piyso/PiyAPI.git');
   const failed = [];
   // Four at a time: each starts several processes of its own.
