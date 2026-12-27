@@ -155,8 +155,14 @@ export interface Memory {
   /** HIPAA data classification level */
   data_classification?: 'public' | 'internal' | 'confidential' | 'restricted';
 
-  /** Whether memory contains PHI (auto-detected) */
+  /** Whether memory contains PHI (auto-detected). `false` is a finding only where `phi_checked` is true. */
   contains_phi?: boolean;
+
+  /**
+   * Whether health data was looked for: true or false in the answer to a write; in a read true when the flag is set,
+   * else null (not recorded). Absent from servers before 25 December 2026.
+   */
+  phi_checked?: boolean | null;
 
   /** Number of times this memory has been accessed */
   access_count?: number;
@@ -341,7 +347,10 @@ export interface UpdateMemoryInput {
   /** New tags for the memory */
   tags?: string[];
 
-  /** New metadata (replaces existing, max 16KB) */
+  /**
+   * Metadata to merge into the memory's metadata (max 16KB): each key you send replaces that key, a key set to `null`
+   * is removed, and keys you leave out are kept (the server merges; it never replaces the whole object).
+   */
   metadata?: Record<string, unknown>;
 
   /** Memory type (user, system, conversation, document, note, task, event, episodic) */
@@ -601,6 +610,11 @@ export interface ConversationIngestResponse {
   next_message_index: number | null;
   /** Absolute position to send as `message_offset` with that resend, or null */
   next_message_offset: number | null;
+  /**
+   * When everything was stored: `message_offset` + the messages sent (the absolute position after the last one); null
+   * otherwise. Servers before 2026-12-21 leave it out.
+   */
+  stored_through_offset?: number | null;
   windows_created: number;
   windows_existing: number;
   windows_failed: number;
@@ -675,8 +689,15 @@ export interface SemanticSearchOptions {
   /** Filter by namespace(s) */
   namespace?: string | string[];
 
-  /** Maximum number of results (1-100, defaults to 10) */
+  /** Maximum number of results (1-100, defaults to 10; 30 with `maxTokens`) */
   limit?: number;
+
+  /**
+   * Most tokens for the texts of all results together (100-200,000). A long memory gives the parts that match the
+   * query and is marked `truncated`. With `limit` every result is listed; without it, those that do not fit are left
+   * out. Server 2026-12-25+; older ones ignore it.
+   */
+  maxTokens?: number;
 
   /** Minimum similarity threshold (0-1) */
   minSimilarity?: number;
@@ -750,6 +771,12 @@ export interface SearchResult {
   /** Similarity score (0-1) */
   similarity: number;
 
+  /** The text is cut to the parts that match (`maxTokens`); `memories.get(id)` has all of it */
+  truncated?: boolean;
+
+  /** Characters of the whole text, on a result that is `truncated` */
+  content_length?: number;
+
   /** Set when the memory is a recording window or an image: asset, times, speakers, playback path */
   media?: AskSourceMedia;
 }
@@ -770,8 +797,28 @@ export interface HybridSearchResult {
   /** Combined hybrid score (0-1) */
   hybridScore: number;
 
+  /** The text is cut to the parts that match (`maxTokens`); `memories.get(id)` has all of it */
+  truncated?: boolean;
+
+  /** Characters of the whole text, on a result that is `truncated` */
+  content_length?: number;
+
   /** Set when the memory is a recording window or an image: asset, times, speakers, playback path */
   media?: AskSourceMedia;
+}
+
+/**
+ * What `maxTokens` did to a search answer
+ */
+export interface SearchTextBudget {
+  /** The limit that was asked for */
+  max_tokens: number;
+  /** Tokens of all result texts together */
+  tokens: number;
+  /** Results cut to their matching parts */
+  shortened: number;
+  /** Results that did not fit */
+  left_out: number;
 }
 
 /**
@@ -786,6 +833,9 @@ export interface SemanticSearchResponse {
 
   /** Number of results */
   count: number;
+
+  /** Only with `maxTokens` */
+  text_budget?: SearchTextBudget;
 }
 
 /**
@@ -800,6 +850,9 @@ export interface HybridSearchResponse {
 
   /** Number of results */
   count: number;
+
+  /** Only with `maxTokens` */
+  text_budget?: SearchTextBudget;
 
   /**
    * The semantic and keyword weights that combined the scores: the ones you sent, or the ones the server picked
@@ -1045,7 +1098,7 @@ export type PlanType = 'free' | 'starter' | 'pro' | 'team' | 'enterprise';
  * Plan pricing configuration
  */
 export interface PlanPricing {
-  /** Monthly price in USD */
+  /** Monthly price in USD (0 for enterprise, whose price is custom: estimateCost says "Custom") */
   price: number;
   /** Number of memories included */
   memories: number;
@@ -1058,7 +1111,10 @@ export interface PlanPricing {
 }
 
 /**
- * Plan pricing structure for all plans
+ * Plan pricing structure for all plans: the monthly prices and included memories and searches of the server's plan
+ * table (src/config/plans.ts: $0 / $18 / $58 / $158 / custom; the SDK carried $12 / $29 / $99 / $499 until 20 Dec
+ * 2026). PiyAPI bills no overage today (usage past a plan's limit is refused; search overage billing is a dry run
+ * unless the operator turns it on), so the overage rates are 0.
  */
 export const PLAN_PRICING: Record<PlanType, PlanPricing> = {
   free: {
@@ -1069,28 +1125,28 @@ export const PLAN_PRICING: Record<PlanType, PlanPricing> = {
     overagePerThousandSearches: 0,
   },
   starter: {
-    price: 12,
-    memories: 10000,
-    searches: 10000,
-    overagePerThousandMemories: 0.75,
-    overagePerThousandSearches: 0.15,
+    price: 18,
+    memories: 25000,
+    searches: 50000,
+    overagePerThousandMemories: 0,
+    overagePerThousandSearches: 0,
   },
   pro: {
-    price: 29,
-    memories: 50000,
-    searches: 50000,
-    overagePerThousandMemories: 0.5,
-    overagePerThousandSearches: 0.1,
+    price: 58,
+    memories: 100000,
+    searches: 200000,
+    overagePerThousandMemories: 0,
+    overagePerThousandSearches: 0,
   },
   team: {
-    price: 99,
+    price: 158,
     memories: 500000,
-    searches: 500000,
-    overagePerThousandMemories: 0.4,
-    overagePerThousandSearches: 0.08,
+    searches: Infinity,
+    overagePerThousandMemories: 0,
+    overagePerThousandSearches: 0,
   },
   enterprise: {
-    price: 499,
+    price: 0,
     memories: Infinity,
     searches: Infinity,
     overagePerThousandMemories: 0,
@@ -1132,7 +1188,7 @@ export interface CostEstimationBreakdown {
 export interface CostEstimationResult {
   /** Recommended plan based on usage */
   plan: PlanType;
-  /** Formatted monthly cost (e.g., "$29" or "Custom") */
+  /** Formatted monthly cost (e.g., "$58" or "Custom") */
   monthlyCost: string;
   /** Formatted overage cost (e.g., "$0" or "$12.50") */
   overageCost: string;
@@ -1250,7 +1306,10 @@ export interface AskOptions {
    * cheapest path). Send userMessage as the newest user message, never in a system prompt.
    */
   returnContextOnly?: boolean;
-  /** 'lean' (default), 'deep' (answers only: the reader may search again) or 'full' */
+  /**
+   * 'lean' (default), 'deep' (answers only: the reader may search again) or 'full': with `returnContextOnly` the same
+   * retrieval reading 25 memories unless `topK` says otherwise (servers from 25 Dec 2026)
+   */
   contextMode?: 'lean' | 'deep' | 'full';
   /** Hard ceiling on context tokens (500-400000) */
   maxContextTokens?: number;

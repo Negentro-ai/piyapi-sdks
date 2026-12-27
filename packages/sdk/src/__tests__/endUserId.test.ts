@@ -26,7 +26,7 @@ function mockFetch() {
       const reply = url.endsWith('/memories')
         ? { memory: { id: 'm1' } }
         : url.endsWith('/memories/batch')
-          ? { results: [], summary: { total: 0, successful: 0, failed: 0 } }
+          ? { successful: [], failed: [], summary: { total: 0, successful: 0, failed: 0 } }
           : url.endsWith('/conversations/ingest')
             ? { conversation_id: 'c1', windows_created: 1, memories: [], errors: [] }
             : { answer: 'a' };

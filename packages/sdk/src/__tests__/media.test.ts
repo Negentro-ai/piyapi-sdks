@@ -63,6 +63,32 @@ describe('client.transcripts.add', () => {
     expect(calls[0]!.init.method).toBe('POST');
     expect(jsonOf(calls[0]!.init)).toEqual(req);
   });
+
+  it('addFile sends text as it is and bytes as base64', async () => {
+    const calls = mockFetch(() => ({ status: 201, body: { asset_id: ASSET, windows: 1 } }));
+    const vtt = 'WEBVTT\n\n00:01.000 --> 00:02.000\nHi.\n';
+    await client().transcripts.addFile(vtt, { name: 'Sync.vtt', namespace: 'acme.meetings' });
+    expect(calls[0]!.url).toBe(`${baseUrl}/api/v1/transcripts`);
+    expect(jsonOf(calls[0]!.init)).toEqual({
+      namespace: 'acme.meetings',
+      file: { name: 'Sync.vtt', content: vtt },
+    });
+    await client().transcripts.addFile(new Uint8Array([80, 75, 3, 4]));
+    expect(jsonOf(calls[1]!.init)).toEqual({ file: { content_base64: 'UEsDBA==' } });
+  });
+});
+
+describe('client.media.picture', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('asks for the picture of a moment', async () => {
+    const calls = mockFetch(() => ({
+      status: 200,
+      body: { id: ASSET, at_ms: 752000, covers: true },
+    }));
+    expect((await client().media.picture(ASSET, { at_ms: 751000 })).covers).toBe(true);
+    expect(calls[0]!.url).toBe(`${baseUrl}/api/v1/media/${ASSET}/picture?at_ms=751000`);
+  });
 });
 
 describe('client.transcripts live: start, append, finish', () => {
@@ -109,6 +135,20 @@ describe('client.transcripts live: start, append, finish', () => {
     expect(jsonOf(calls[0]!.init)).toEqual({ segments: segs });
     await client().transcripts.finish(ASSET);
     expect(jsonOf(calls[1]!.init)).toEqual({ segments: [], final: true });
+  });
+
+  it('sends the lines again while the append before them is still running', async () => {
+    let busy = true;
+    const calls = mockFetch(() => {
+      const first = busy;
+      busy = false;
+      return first
+        ? { status: 409, body: { error: 'LIVE_APPEND_BUSY', message: 'Another append is running' } }
+        : { status: 200, body: live() };
+    });
+    const segs = [{ speaker: 'caller', start_ms: 0, end_ms: 4000, text: 'It arrived broken.' }];
+    expect((await client().transcripts.append(ASSET, segs)).segments).toBe(1);
+    expect(calls).toHaveLength(2);
   });
 });
 
@@ -336,6 +376,21 @@ describe('client.media: images, reads, playback, rename, delete', () => {
     expect(calls[0]!.url).toBe(`${baseUrl}/api/v1/media/${ASSET}/segments/4`);
     expect(calls[0]!.init.method).toBe('PUT');
     expect(jsonOf(calls[0]!.init)).toEqual({ text: 'Jonas takes it' });
+  });
+
+  it('readAgain and readWaiting POST to the read-again routes', async () => {
+    const calls = mockFetch((_url, init) => ({
+      status: 202,
+      body: init.body
+        ? { queued: [ASSET], skipped: [], more: false }
+        : { asset_id: ASSET, status: 'queued' },
+    }));
+    expect(await client().media.readAgain(ASSET)).toEqual({ asset_id: ASSET, status: 'queued' });
+    expect(calls[0]!.url).toBe(`${baseUrl}/api/v1/media/${ASSET}/read-again`);
+    expect(calls[0]!.init.method).toBe('POST');
+    expect((await client().media.readWaiting({ namespace: 'calls' })).queued).toEqual([ASSET]);
+    expect(calls[1]!.url).toBe(`${baseUrl}/api/v1/media/read-again`);
+    expect(jsonOf(calls[1]!.init)).toEqual({ namespace: 'calls' });
   });
 
   it('forgetSpeaker POSTs the name (and namespace) to /media/speakers/forget', async () => {

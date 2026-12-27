@@ -14,6 +14,7 @@ import {
   isUsageLimit,
   parseRetryAfter,
 } from './errors';
+import { ownFetch, refuseBareSuccess } from './ownFetch';
 import { ResendPlan, isServerBusy } from './resendPlan';
 import { CLIENT_NAME, VERSION } from './version';
 import { checkEndUserId } from './endUserId';
@@ -39,6 +40,11 @@ interface RequestOptions {
    * paid for twice).
    */
   replaySafe?: boolean;
+  /**
+   * Corrects the answer to a resend whose earlier attempt may have run: that answer describes the second run (a batch
+   * delete then finds nothing left to delete), and the caller asked about the first.
+   */
+  afterResend?: (answer: unknown) => unknown;
   /** Cancels this call (alongside the client's own signal): no further attempt or retry wait. */
   signal?: AbortSignal;
 }
@@ -207,7 +213,8 @@ export class HttpClient {
    * Make an HTTP request with automatic retry
    */
   async request<T>(options: RequestOptions): Promise<T> {
-    const { method, path, body, params, headers, timeout, replaySafe, signal } = options;
+    const { method, path, body, params, headers, timeout, replaySafe, afterResend, signal } =
+      options;
 
     // Build URL with query parameters
     let url = `${this.baseUrl}${path}`;
@@ -269,7 +276,8 @@ export class HttpClient {
         requestInit,
         timeout ?? this.timeout,
         safe,
-        user?.signal
+        user?.signal,
+        afterResend
       );
     } finally {
       user?.cleanup();
@@ -284,13 +292,15 @@ export class HttpClient {
     requestInit: RequestInit,
     timeout: number,
     replaySafe: boolean,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    afterResend?: (answer: unknown) => unknown
   ): Promise<T> {
     let earlierMayHaveRun = false;
     const plan = this.resendPlan();
     for (;;) {
       try {
-        return await this.attempt<T>(url, requestInit, timeout, signal);
+        const answer = await this.attempt<T>(url, requestInit, timeout, signal);
+        return earlierMayHaveRun && afterResend ? (afterResend(answer) as T) : answer;
       } catch (error) {
         // Cancelled: no further attempt.
         if (error instanceof RequestAbortedError) {
@@ -304,7 +314,7 @@ export class HttpClient {
           error instanceof PiyAPIError &&
           error.status === 404
         ) {
-          return undefined as T;
+          return { deleted: true } as T;
         }
         earlierMayHaveRun = earlierMayHaveRun || mayHaveRun(error);
         const delay = plan.next(error, replaySafe);
@@ -348,7 +358,7 @@ export class HttpClient {
     try {
       let response: Response;
       try {
-        response = await fetch(url, {
+        response = await ownFetch(url, {
           ...requestInit,
           signal: combined.signal,
         });
@@ -356,6 +366,9 @@ export class HttpClient {
         const aborted = abortError();
         if (aborted) {
           throw aborted;
+        }
+        if (error instanceof PiyAPIError) {
+          throw error;
         }
         if (error instanceof Error) {
           if (error.name === 'AbortError') {
@@ -391,8 +404,10 @@ export class HttpClient {
 
     // Parse response body
     let body: unknown;
+    let text: string | undefined;
     try {
-      body = await response.json();
+      text = await response.text();
+      body = JSON.parse(text);
     } catch {
       // The body read was cut by the caller's abort or the timeout: not an empty body.
       const aborted = abortError();
@@ -419,7 +434,17 @@ export class HttpClient {
           response.status
         );
       }
-      return undefined as T;
+      if (text === undefined) {
+        // The connection broke while the body was read: the request may have run.
+        throw new NetworkError('Network error: the response was cut off', { url: response.url });
+      }
+      // A parked domain, a sign-in page or a proxy answers 200 with its own page, or with nothing. Returning undefined
+      // for it told the caller that a memory was stored or deleted (22 Dec 2026).
+      throw new PiyAPIError(
+        `The answer (HTTP ${response.status}) was ${text.trim() === '' ? 'empty' : 'not JSON'}, so it did not come from PiyAPI. Check the base URL and its domain.`,
+        'NOT_PIYAPI',
+        response.status
+      );
     }
 
     // Handle error responses
@@ -469,6 +494,7 @@ export class HttpClient {
       throw PiyAPIError.fromResponse(errorResponse, response.status);
     }
 
+    refuseBareSuccess(body, response.status);
     return body as T;
   }
 

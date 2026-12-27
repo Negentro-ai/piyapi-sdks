@@ -50,6 +50,7 @@ export type {
   SearchResult,
   HybridSearchResult,
   SemanticSearchResponse,
+  SearchTextBudget,
   HybridSearchResponse,
   FuzzySearchResult,
   FuzzySearchResponse,
@@ -168,6 +169,11 @@ export {
 } from './agentLoop';
 export type { ActOrExplainInput } from './agentLoop';
 
+// Searches first: your model writes the searches, before it sees any memory
+export { parseSearches, searchesPrompt, writeSearches } from './searchesFirst';
+export { applyPicks, pickNotes, pickPrompt } from './pickNotes';
+export type { PickableResult } from './pickNotes';
+
 // Constants
 export { PLAN_PRICING } from './types';
 export { recordRefsOf, refFilterOf, refsAnyOf } from './refFilter';
@@ -216,7 +222,7 @@ export {
 } from './memoryShell';
 export type { MemoryShellBackend, MemoryShellOptions, MemoryShellResult } from './memoryShell';
 
-// Memory import and forget: adds importMemories, forgetMemories, confirmForget to PiyAPIClient
+// Memory import and forget: adds importMemories, forgetMemories, confirmForget, findToForget, forgetChosen to PiyAPIClient
 export type {
   ImportOptions,
   ImportItemResult,
@@ -225,6 +231,11 @@ export type {
   ForgetFilters,
   ForgetPreview,
   ForgetResult,
+  ForgetPage,
+  ForgetPageItem,
+  ForgetChoice,
+  ForgetChosenResult,
+  FindToForgetOptions,
 } from './portability';
 import './portability';
 
@@ -245,6 +256,7 @@ export type {
   AskSourceMedia,
   CitationMedia,
   ForgetSpeakerResult,
+  ReadWaitingResult,
   LiveTranscriptResult,
   LiveTranscriptStart,
   MediaAsset,
@@ -254,6 +266,7 @@ export type {
   MediaList,
   MediaListOptions,
   MediaNameAlias,
+  MediaPicture,
   MediaPlayback,
   MediaScreen,
   MediaSetting,
@@ -263,6 +276,7 @@ export type {
   MediaUploadOptions,
   MediaUploadResult,
   MediaUploadTicket,
+  TranscriptFileReport,
   TranscriptRequest,
   TranscriptResult,
   TranscriptSegment,

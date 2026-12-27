@@ -1,5 +1,5 @@
 /**
- * importMemories, forgetMemories and confirmForget send the bodies src/routes/import.routes.ts and
+ * importMemories, forgetMemories, confirmForget, findToForget and forgetChosen send the bodies src/routes/import.routes.ts and
  * src/routes/memoryForget.routes.ts read. fetch is mocked; no network.
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
@@ -83,5 +83,53 @@ describe('portability', () => {
     const calls = mockFetch({ dry_run: false, deleted: [] });
     await client().confirmForget('tok.sig');
     expect(sent(calls[0])).toEqual({ confirm_token: 'tok.sig', dry_run: false });
+  });
+
+  it('findToForget sends the words of the person, and carries a page on', async () => {
+    const calls = mockFetch({ dry_run: true, items: [], more: false, confirm_token: null });
+    const request = "forget my landlord's phone number";
+    await client().findToForget({ namespace: 'personal', request });
+    expect(calls[0].url).toBe(`${baseUrl}/api/v1/memories/forget`);
+    expect(sent(calls[0])).toEqual({ namespace: 'personal', request });
+    await client().findToForget({
+      namespace: 'personal',
+      request,
+      pageToken: 'tok.1',
+      ticked: ['a'],
+      dateField: 'created_at',
+      after: '2026-01-01',
+    });
+    expect(sent(calls[1])).toEqual({
+      namespace: 'personal',
+      request,
+      page_token: 'tok.1',
+      ticked: ['a'],
+      date_field: 'created_at',
+      after: '2026-01-01',
+    });
+  });
+
+  it('forgetChosen sends the choices as they are, and once only', async () => {
+    const calls = mockFetch({ dry_run: false, edited: ['a'], still_said: null });
+    const choices = [
+      { id: 'a', lines: [2] },
+      { id: 'b', words: ['98765 43210'] },
+      { id: 'c', whole: true as const },
+      { id: 'd' },
+    ];
+    const done = await client().forgetChosen('tok.1', choices);
+    expect(done.edited).toEqual(['a']);
+    expect(sent(calls[0])).toEqual({ confirm_token: 'tok.1', dry_run: false, forget: choices });
+
+    let tries = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        tries += 1;
+        return new Response('{"error":"BAD_GATEWAY"}', { status: 502 });
+      })
+    );
+    await expect(client().forgetChosen('tok.1', choices)).rejects.toThrow();
+    expect(tries).toBe(1);
   });
 });

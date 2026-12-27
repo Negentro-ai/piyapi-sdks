@@ -224,7 +224,9 @@ export class PiyAPIMemoryTool {
    * @param command The tool input
    */
   async delete(command: MemoryToolDeleteCommand): Promise<string> {
-    return this.output('DELETE', '', { params: { path: command.path } });
+    // A delete sent again after a lost answer is confirmed without the tool's text; the model must still get one.
+    const output = await this.output('DELETE', '', { params: { path: command.path } });
+    return (output as string | undefined) ?? `Successfully deleted ${command.path}`;
   }
 
   /**

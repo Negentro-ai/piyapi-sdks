@@ -37,15 +37,23 @@ const handlers = [
     const auth = request.headers.get('Authorization');
     if (!auth || !auth.startsWith('Bearer sk_')) {
       return HttpResponse.json(
-        { error: 'AUTHENTICATION_ERROR', message: 'Invalid API key', timestamp: new Date().toISOString() },
+        {
+          error: 'AUTHENTICATION_ERROR',
+          message: 'Invalid API key',
+          timestamp: new Date().toISOString(),
+        },
         { status: 401 }
       );
     }
 
-    const body = await request.json() as { content?: string };
+    const body = (await request.json()) as { content?: string };
     if (!body.content) {
       return HttpResponse.json(
-        { error: 'VALIDATION_ERROR', message: 'Content is required', timestamp: new Date().toISOString() },
+        {
+          error: 'VALIDATION_ERROR',
+          message: 'Content is required',
+          timestamp: new Date().toISOString(),
+        },
         { status: 400 }
       );
     }
@@ -58,7 +66,11 @@ const handlers = [
     const auth = request.headers.get('Authorization');
     if (!auth || !auth.startsWith('Bearer sk_')) {
       return HttpResponse.json(
-        { error: 'AUTHENTICATION_ERROR', message: 'Invalid API key', timestamp: new Date().toISOString() },
+        {
+          error: 'AUTHENTICATION_ERROR',
+          message: 'Invalid API key',
+          timestamp: new Date().toISOString(),
+        },
         { status: 401 }
       );
     }
@@ -78,7 +90,11 @@ const handlers = [
     const auth = request.headers.get('Authorization');
     if (!auth || !auth.startsWith('Bearer sk_')) {
       return HttpResponse.json(
-        { error: 'AUTHENTICATION_ERROR', message: 'Invalid API key', timestamp: new Date().toISOString() },
+        {
+          error: 'AUTHENTICATION_ERROR',
+          message: 'Invalid API key',
+          timestamp: new Date().toISOString(),
+        },
         { status: 401 }
       );
     }
@@ -99,12 +115,16 @@ const handlers = [
     const auth = request.headers.get('Authorization');
     if (!auth || !auth.startsWith('Bearer sk_')) {
       return HttpResponse.json(
-        { error: 'AUTHENTICATION_ERROR', message: 'Invalid API key', timestamp: new Date().toISOString() },
+        {
+          error: 'AUTHENTICATION_ERROR',
+          message: 'Invalid API key',
+          timestamp: new Date().toISOString(),
+        },
         { status: 401 }
       );
     }
 
-    const body = await request.json() as { content?: string };
+    const body = (await request.json()) as { content?: string };
     return HttpResponse.json({
       memory: { ...mockMemory, id: params.id, content: body.content || mockMemory.content },
     });
@@ -115,12 +135,16 @@ const handlers = [
     const auth = request.headers.get('Authorization');
     if (!auth || !auth.startsWith('Bearer sk_')) {
       return HttpResponse.json(
-        { error: 'AUTHENTICATION_ERROR', message: 'Invalid API key', timestamp: new Date().toISOString() },
+        {
+          error: 'AUTHENTICATION_ERROR',
+          message: 'Invalid API key',
+          timestamp: new Date().toISOString(),
+        },
         { status: 401 }
       );
     }
 
-    return new HttpResponse(null, { status: 204 });
+    return HttpResponse.json({ deleted: true, id: 'mem_abc123' });
   }),
 
   // Batch create
@@ -128,27 +152,34 @@ const handlers = [
     const auth = request.headers.get('Authorization');
     if (!auth || !auth.startsWith('Bearer sk_')) {
       return HttpResponse.json(
-        { error: 'AUTHENTICATION_ERROR', message: 'Invalid API key', timestamp: new Date().toISOString() },
+        {
+          error: 'AUTHENTICATION_ERROR',
+          message: 'Invalid API key',
+          timestamp: new Date().toISOString(),
+        },
         { status: 401 }
       );
     }
 
-    const body = await request.json() as { memories: Array<{ content: string }> };
+    const body = (await request.json()) as { memories: Array<{ content: string }> };
     const successful = body.memories.map((m, i) => ({
       ...mockMemory,
       id: `mem_batch_${i}`,
       content: m.content,
     }));
 
-    return HttpResponse.json({
-      successful,
-      failed: [],
-      summary: {
-        total: body.memories.length,
-        successful: body.memories.length,
-        failed: 0,
+    return HttpResponse.json(
+      {
+        successful,
+        failed: [],
+        summary: {
+          total: body.memories.length,
+          successful: body.memories.length,
+          failed: 0,
+        },
       },
-    }, { status: 201 });
+      { status: 201 }
+    );
   }),
 
   // Semantic search
@@ -156,12 +187,16 @@ const handlers = [
     const auth = request.headers.get('Authorization');
     if (!auth || !auth.startsWith('Bearer sk_')) {
       return HttpResponse.json(
-        { error: 'AUTHENTICATION_ERROR', message: 'Invalid API key', timestamp: new Date().toISOString() },
+        {
+          error: 'AUTHENTICATION_ERROR',
+          message: 'Invalid API key',
+          timestamp: new Date().toISOString(),
+        },
         { status: 401 }
       );
     }
 
-    const body = await request.json() as { query: string };
+    const body = (await request.json()) as { query: string };
     return HttpResponse.json({
       results: [{ memory: mockMemory, similarity: 0.95 }],
       query: body.query,
@@ -174,19 +209,29 @@ const handlers = [
     const auth = request.headers.get('Authorization');
     if (!auth || !auth.startsWith('Bearer sk_')) {
       return HttpResponse.json(
-        { error: 'AUTHENTICATION_ERROR', message: 'Invalid API key', timestamp: new Date().toISOString() },
+        {
+          error: 'AUTHENTICATION_ERROR',
+          message: 'Invalid API key',
+          timestamp: new Date().toISOString(),
+        },
         { status: 401 }
       );
     }
 
-    const body = await request.json() as { query: string; semanticWeight: number; keywordWeight: number };
+    const body = (await request.json()) as {
+      query: string;
+      semanticWeight: number;
+      keywordWeight: number;
+    };
     return HttpResponse.json({
-      results: [{
-        memory: mockMemory,
-        semanticScore: 0.9,
-        keywordScore: 0.8,
-        hybridScore: 0.87,
-      }],
+      results: [
+        {
+          memory: mockMemory,
+          semanticScore: 0.9,
+          keywordScore: 0.8,
+          hybridScore: 0.87,
+        },
+      ],
       query: body.query,
       count: 1,
       weights: {
@@ -201,7 +246,11 @@ const handlers = [
     const auth = request.headers.get('Authorization');
     if (!auth || !auth.startsWith('Bearer sk_')) {
       return HttpResponse.json(
-        { error: 'AUTHENTICATION_ERROR', message: 'Invalid API key', timestamp: new Date().toISOString() },
+        {
+          error: 'AUTHENTICATION_ERROR',
+          message: 'Invalid API key',
+          timestamp: new Date().toISOString(),
+        },
         { status: 401 }
       );
     }
@@ -249,7 +298,11 @@ const handlers = [
     const auth = request.headers.get('Authorization');
     if (!auth || !auth.startsWith('Bearer sk_')) {
       return HttpResponse.json(
-        { error: 'AUTHENTICATION_ERROR', message: 'Invalid API key', timestamp: new Date().toISOString() },
+        {
+          error: 'AUTHENTICATION_ERROR',
+          message: 'Invalid API key',
+          timestamp: new Date().toISOString(),
+        },
         { status: 401 }
       );
     }
@@ -267,7 +320,11 @@ const handlers = [
     const auth = request.headers.get('Authorization');
     if (!auth || !auth.startsWith('Bearer sk_')) {
       return HttpResponse.json(
-        { error: 'AUTHENTICATION_ERROR', message: 'Invalid API key', timestamp: new Date().toISOString() },
+        {
+          error: 'AUTHENTICATION_ERROR',
+          message: 'Invalid API key',
+          timestamp: new Date().toISOString(),
+        },
         { status: 401 }
       );
     }
@@ -281,7 +338,11 @@ const handlers = [
   // Rate limit test endpoint
   http.get(`${baseUrl}/api/v1/rate-limit-test`, () => {
     return HttpResponse.json(
-      { error: 'RATE_LIMIT_EXCEEDED', message: 'Rate limit exceeded', timestamp: new Date().toISOString() },
+      {
+        error: 'RATE_LIMIT_EXCEEDED',
+        message: 'Rate limit exceeded',
+        timestamp: new Date().toISOString(),
+      },
       { status: 429, headers: { 'Retry-After': '60' } }
     );
   }),
@@ -330,7 +391,9 @@ describe('PiyAPIClient', () => {
     it('should throw AuthenticationError for invalid API key', async () => {
       const client = new PiyAPIClient({ apiKey: 'invalid_key', baseUrl });
 
-      await expect(client.memories.create({ content: 'Test' })).rejects.toThrow(AuthenticationError);
+      await expect(client.memories.create({ content: 'Test' })).rejects.toThrow(
+        AuthenticationError
+      );
     });
 
     it('should throw ValidationError for missing content', async () => {
@@ -518,30 +581,45 @@ describe('PiyAPIClient', () => {
       expect(result.breakdown.searchesIncluded).toBe(1000);
     });
 
-    it('should recommend pro tier for medium usage', () => {
+    it('should recommend starter tier for light paid usage', () => {
       const client = new PiyAPIClient({ apiKey: 'sk_test_123', baseUrl });
       const result = client.estimateCost({
         memories: 25000,
         dailySearches: 500,
       });
 
+      expect(result.plan).toBe('starter');
+      expect(result.monthlyCost).toBe('$18');
+      expect(result.breakdown.baseCost).toBe(18);
+      expect(result.breakdown.memoriesIncluded).toBe(25000);
+      expect(result.breakdown.searchesIncluded).toBe(50000);
+    });
+
+    it('should recommend pro tier for medium usage', () => {
+      const client = new PiyAPIClient({ apiKey: 'sk_test_123', baseUrl });
+      const result = client.estimateCost({
+        memories: 60000,
+        dailySearches: 1000,
+      });
+
       expect(result.plan).toBe('pro');
-      expect(result.monthlyCost).toBe('$29');
-      expect(result.breakdown.baseCost).toBe(29);
-      expect(result.breakdown.memoriesIncluded).toBe(50000);
+      expect(result.monthlyCost).toBe('$58');
+      expect(result.breakdown.baseCost).toBe(58);
+      expect(result.breakdown.memoriesIncluded).toBe(100000);
     });
 
     it('should recommend team tier for higher usage', () => {
       const client = new PiyAPIClient({ apiKey: 'sk_test_123', baseUrl });
       const result = client.estimateCost({
-        memories: 100000,
-        dailySearches: 5000,
+        memories: 200000,
+        dailySearches: 10000,
       });
 
       expect(result.plan).toBe('team');
-      expect(result.monthlyCost).toBe('$99');
-      expect(result.breakdown.baseCost).toBe(99);
+      expect(result.monthlyCost).toBe('$158');
+      expect(result.breakdown.baseCost).toBe(158);
       expect(result.breakdown.memoriesIncluded).toBe(500000);
+      expect(result.breakdown.searchesIncluded).toBe(-1); // unlimited searches on team
     });
 
     it('should recommend enterprise tier for very high usage', () => {
@@ -557,36 +635,39 @@ describe('PiyAPIClient', () => {
       expect(result.breakdown.searchesIncluded).toBe(-1);
     });
 
-    it('should calculate overage costs correctly', () => {
+    it('should recommend a plan that covers the usage, with no overage (no plan bills overage)', () => {
       const client = new PiyAPIClient({ apiKey: 'sk_test_123', baseUrl });
       const result = client.estimateCost({
-        memories: 60000, // 10000 over pro limit
-        dailySearches: 1000, // 30000/month, within pro limit
+        memories: 110000, // 10000 over pro's 100000: the next plan up, not pro with overage
+        dailySearches: 1000,
       });
 
-      expect(result.plan).toBe('pro');
-      expect(result.breakdown.estimatedOverageMemories).toBe(10000);
+      expect(result.plan).toBe('team');
+      expect(result.breakdown.estimatedOverageMemories).toBe(0);
       expect(result.breakdown.estimatedOverageSearches).toBe(0);
-      // Overage cost: 10000 / 1000 * $0.50 = $5.00
-      expect(result.overageCost).toBe('$5.00');
+      expect(result.overageCost).toBe('$0.00');
     });
 
     it('should throw error for negative memory count', () => {
       const client = new PiyAPIClient({ apiKey: 'sk_test_123', baseUrl });
 
-      expect(() => client.estimateCost({
-        memories: -100,
-        dailySearches: 50,
-      })).toThrow('Usage parameters must be non-negative');
+      expect(() =>
+        client.estimateCost({
+          memories: -100,
+          dailySearches: 50,
+        })
+      ).toThrow('Usage parameters must be non-negative');
     });
 
     it('should throw error for negative daily searches', () => {
       const client = new PiyAPIClient({ apiKey: 'sk_test_123', baseUrl });
 
-      expect(() => client.estimateCost({
-        memories: 100,
-        dailySearches: -50,
-      })).toThrow('Usage parameters must be non-negative');
+      expect(() =>
+        client.estimateCost({
+          memories: 100,
+          dailySearches: -50,
+        })
+      ).toThrow('Usage parameters must be non-negative');
     });
 
     it('should use default average memory size when not provided', () => {
@@ -614,7 +695,7 @@ describe('PiyAPIClient', () => {
 
     it('should return valid cost format strings', () => {
       const client = new PiyAPIClient({ apiKey: 'sk_test_123', baseUrl });
-      
+
       // Test free tier
       const freeResult = client.estimateCost({ memories: 100, dailySearches: 10 });
       expect(freeResult.monthlyCost).toMatch(/^\$\d+$/);
@@ -641,7 +722,7 @@ describe('PiyAPIClient', () => {
 
     it('should handle edge case at plan boundaries', () => {
       const client = new PiyAPIClient({ apiKey: 'sk_test_123', baseUrl });
-      
+
       // Exactly at free tier limit
       const atFreeLimit = client.estimateCost({
         memories: 1000,
@@ -654,7 +735,7 @@ describe('PiyAPIClient', () => {
         memories: 1001,
         dailySearches: 33,
       });
-      expect(overFreeLimit.plan).toBe('pro');
+      expect(overFreeLimit.plan).toBe('starter');
     });
   });
 
@@ -663,7 +744,11 @@ describe('PiyAPIClient', () => {
       server.use(
         http.get(`${baseUrl}/api/v1/memories`, () => {
           return HttpResponse.json(
-            { error: 'RATE_LIMIT_EXCEEDED', message: 'Rate limit exceeded', timestamp: new Date().toISOString() },
+            {
+              error: 'RATE_LIMIT_EXCEEDED',
+              message: 'Rate limit exceeded',
+              timestamp: new Date().toISOString(),
+            },
             { status: 429, headers: { 'Retry-After': '60' } }
           );
         })
@@ -736,7 +821,7 @@ describe('PiyAPIClient', () => {
       } catch (error) {
         expect(error).toBeInstanceOf(RateLimitError);
         const rateLimitError = error as RateLimitError;
-        
+
         // Verify actionable fields
         expect(rateLimitError.currentPlan).toBe('pro');
         expect(rateLimitError.usage.used).toBe(100);
@@ -771,10 +856,11 @@ describe('PiyAPIClient', () => {
       } catch (error) {
         expect(error).toBeInstanceOf(RateLimitError);
         const rateLimitError = error as RateLimitError;
-        
+
         // Verify default suggestions are provided
         expect(rateLimitError.suggestions.length).toBeGreaterThan(0);
-        expect(rateLimitError.upgradeUrl).toMatch(/^https?:\/\//);
+        // The PiyAPI dashboard when the server sends none (was the unrelated app.aimemory.io).
+        expect(rateLimitError.upgradeUrl).toBe('https://app.piyapi.cloud/billing/upgrade');
       }
     });
 
@@ -807,7 +893,7 @@ describe('PiyAPIClient', () => {
       } catch (error) {
         expect(error).toBeInstanceOf(StorageLimitError);
         const storageLimitError = error as StorageLimitError;
-        
+
         // Verify actionable fields
         expect(storageLimitError.currentPlan).toBe('free');
         expect(storageLimitError.usage.used).toBe(1000);
@@ -840,10 +926,11 @@ describe('PiyAPIClient', () => {
       } catch (error) {
         expect(error).toBeInstanceOf(StorageLimitError);
         const storageLimitError = error as StorageLimitError;
-        
+
         // Verify default suggestions are provided
         expect(storageLimitError.suggestions.length).toBeGreaterThan(0);
-        expect(storageLimitError.upgradeUrl).toMatch(/^https?:\/\//);
+        // The PiyAPI dashboard when the server sends none (was the unrelated app.aimemory.io).
+        expect(storageLimitError.upgradeUrl).toBe('https://app.piyapi.cloud/billing/upgrade');
       }
     });
 
@@ -875,7 +962,7 @@ describe('PiyAPIClient', () => {
       } catch (error) {
         expect(error).toBeInstanceOf(RateLimitError);
         const rateLimitError = error as RateLimitError;
-        
+
         // Verify toJSON includes actionable fields
         const json = rateLimitError.toJSON();
         expect(json.currentPlan).toBe('team');

@@ -2,7 +2,8 @@
  * Memory portability: import (POST /api/v1/import) and forget by filter or query (POST /api/v1/memories/forget).
  * Formats and rules: docs/memory-portability.md in the server repository.
  *
- * Importing the SDK adds three methods to PiyAPIClient: importMemories, forgetMemories and confirmForget.
+ * Importing the SDK adds five methods to PiyAPIClient: importMemories, forgetMemories and confirmForget (whole memories,
+ * by filter or query), findToForget and forgetChosen (what a person asks for in their own words, line by line).
  *
  * @example
  * ```typescript
@@ -13,6 +14,10 @@
  * const preview = await client.forgetMemories({ namespace: 'personal', query: 'my ex Sarah' });
  * console.log(preview.match_count, preview.sample);
  * if (preview.confirm_token) await client.confirmForget(preview.confirm_token);
+ *
+ * // In the person's own words: show page.items, let them choose, cut only that. Server 2026-12-26+.
+ * const page = await client.findToForget({ namespace: 'personal', request: "forget my landlord's phone number" });
+ * const done = await client.forgetChosen(page.confirm_token!, [{ id: page.items[0].id }]); // its marked lines
  * ```
  */
 import { PiyAPIClient } from './client';
@@ -103,6 +108,75 @@ export interface ForgetResult {
   failed: Array<{ id: string; reason: string }>;
 }
 
+/** One message that may state what a request names, as numbered lines. */
+export interface ForgetPageItem {
+  id: string;
+  /** `marked`: goes when the message is named without lines or words. A proposal: let the person change it. */
+  lines: Array<{ line: number; text: string; marked: boolean }>;
+  /** More than lines.length when only part of a long message is shown. */
+  lines_total: number;
+  tags: string[];
+  event_time: string | null;
+  created_at: string | null;
+}
+
+/** Up to five messages a request may mean. Nothing was changed. */
+export interface ForgetPage {
+  dry_run: true;
+  namespace: string;
+  /**
+   * last_message: "forget what I just said". thing: what the request names. as_typed: no thing was recognised.
+   * everything: "forget everything about me"; no message is shown, as deleting it all is another call.
+   */
+  read_as: 'last_message' | 'thing' | 'as_typed' | 'everything';
+  thing: string | null;
+  items: ForgetPageItem[];
+  /** Whether the next page may hold more. */
+  more: boolean;
+  marked_by: 'rule' | 'reader';
+  /** Covers every message shown so far: pageToken of the next page, first argument of forgetChosen. Null: none shown. */
+  confirm_token: string | null;
+  expires_at: string | null;
+}
+
+/** What goes from one message: its marked lines (the id alone), other lines, only some words, or all of it. */
+export type ForgetChoice =
+  | { id: string }
+  | { id: string; lines: number[] }
+  | { id: string; words: string[] }
+  | { id: string; whole: true };
+
+export interface ForgetChosenResult extends ForgetResult {
+  /** Messages cut, still there without what was to go. `deleted`: asked for whole, or nothing was left of them. */
+  edited: string[];
+  /** Messages whose text is not the one shown any more, left as they are: ask again. */
+  changed: string[];
+  /**
+   * Messages that still say what was cut, and the token that cuts them (forgetChosen again). Null: none found.
+   * `unchecked`: the search failed, so nobody knows.
+   */
+  still_said:
+    | { items: ForgetPageItem[]; confirm_token: string; expires_at: string }
+    | 'unchecked'
+    | null;
+}
+
+export interface FindToForgetOptions extends CallOptions {
+  namespace: string;
+  /** The person's own words: "please forget my landlord's phone number". */
+  request: string;
+  /** The next five: the confirm_token of the page before, and the ids the person said are right. */
+  pageToken?: string;
+  ticked?: string[];
+  /** These narrow where it looks. */
+  tags?: string[];
+  tagsMatch?: 'all' | 'any';
+  metadata?: Record<string, unknown>;
+  before?: string;
+  after?: string;
+  dateField?: 'event_time' | 'created_at';
+}
+
 declare module './client' {
   interface PiyAPIClient {
     /**
@@ -114,6 +188,20 @@ declare module './client' {
     forgetMemories(filters: ForgetFilters): Promise<ForgetPreview>;
     /** Delete exactly what a preview matched, using its confirm token. */
     confirmForget(confirmToken: string, options?: CallOptions): Promise<ForgetResult>;
+    /**
+     * The messages that may state what a person asks to forget, five at a time, whole, the lines that would go marked.
+     * Changes nothing. A scoped key needs memory:read and memory:delete. Server 2026-12-26+.
+     */
+    findToForget(options: FindToForgetOptions): Promise<ForgetPage>;
+    /**
+     * Cut what the person chose from the messages findToForget showed. Lines that were cut cannot be brought back. Not
+     * sent again after a lost answer: call findToForget to see what is left.
+     */
+    forgetChosen(
+      confirmToken: string,
+      choices: ForgetChoice[],
+      options?: CallOptions
+    ): Promise<ForgetChosenResult>;
   }
 }
 
@@ -181,6 +269,47 @@ PiyAPIClient.prototype.confirmForget = function (
     path: '/api/v1/memories/forget',
     body: { confirm_token: confirmToken, dry_run: false },
     replaySafe: true,
+    ...pass(options),
+  });
+};
+
+PiyAPIClient.prototype.findToForget = function (this: PiyAPIClient, options: FindToForgetOptions) {
+  const body: Record<string, unknown> = {
+    namespace: options.namespace,
+    request: options.request,
+    page_token: options.pageToken,
+    ticked: options.ticked,
+    tags: options.tags,
+    tags_match: options.tagsMatch,
+    metadata: options.metadata,
+    before: options.before,
+    after: options.after,
+    date_field: options.dateField,
+  };
+  for (const k of Object.keys(body)) {
+    if (body[k] === undefined) delete body[k];
+  }
+  return httpOf(this).request<ForgetPage>({
+    method: 'POST',
+    path: '/api/v1/memories/forget',
+    body,
+    replaySafe: true,
+    ...pass(options),
+  });
+};
+
+PiyAPIClient.prototype.forgetChosen = function (
+  this: PiyAPIClient,
+  confirmToken: string,
+  choices: ForgetChoice[],
+  options?: CallOptions
+) {
+  // Sent again, a message already cut would come back as `changed`, as if somebody else had edited it.
+  return httpOf(this).request<ForgetChosenResult>({
+    method: 'POST',
+    path: '/api/v1/memories/forget',
+    body: { confirm_token: confirmToken, dry_run: false, forget: choices },
+    replaySafe: false,
     ...pass(options),
   });
 };

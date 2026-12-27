@@ -94,6 +94,21 @@ export interface TranscriptRequest {
   metadata?: Record<string, unknown>;
 }
 
+/** What was read from a transcript file (`transcripts.addFile`). */
+export interface TranscriptFileReport {
+  format: 'vtt' | 'srt' | 'sbv' | 'text' | 'docx';
+  /** Lines of speech and sound. */
+  segments: number;
+  /** Of them, lines whose speaker the file names. */
+  named: number;
+  /** 'approximate' when the file has a time only now and then (Google Meet). */
+  times: 'exact' | 'approximate';
+  title: string | null;
+  started_at: string | null;
+  /** What was left open, for example a date without a time zone. */
+  notes: string[];
+}
+
 /** Open a live recording: a transcript request whose segments may be empty or left out. */
 export type LiveTranscriptStart = Omit<TranscriptRequest, 'segments' | 'asset_id'> & {
   segments?: TranscriptSegment[];
@@ -126,6 +141,8 @@ export interface TranscriptResult {
   windows: number;
   memory_ids: string[];
   speakers: Record<string, string>;
+  /** With `addFile`: what was read from the file. */
+  file?: TranscriptFileReport;
 }
 
 export interface MediaSpeaker {
@@ -156,6 +173,19 @@ export interface MediaAsset {
   transcription: unknown;
   caption: unknown;
   duplicate_of_memory: string | null;
+  /** The last request to read it again (`readAgain`); null when there was none. */
+  read_again?: { status: 'queued' | 'done' | 'failed'; at: string; error?: string } | null;
+  /** The speech or vision provider was busy: when PiyAPI asks it again by itself. */
+  retry_at?: string | null;
+  /** Whether the text on a video's screens was read (null when it was not looked for); the text is in `transcript(id)`. */
+  screens?: {
+    status: 'done' | 'failed';
+    /** Different screens with text. */
+    found?: number;
+    /** Set when time ran out: the video after it was not read. */
+    stopped_at_ms?: number;
+    error?: string;
+  } | null;
   /** Which files are kept (e.g. "audio", "proxy", "image", "original"). */
   stored: string[];
   original_expires_at: string | null;
@@ -222,8 +252,22 @@ export interface MediaTranscript {
     speaker_key: string | null;
     text: string;
     confidence: number | null;
+    /** How sure the diarizer was of `speaker` (0-1); only on lines that came with one. */
+    speaker_confidence?: number;
     memory_id: string | null;
   }>;
+  /** Text shown on a video's screens, one entry per screen; absent when there was none. */
+  screens?: Array<{
+    start_ms: number;
+    end_ms: number;
+    /** One line per line on the screen. */
+    text: string;
+    /** When the same screen came back. */
+    again_ms?: number[];
+    memory_id: string | null;
+  }>;
+  /** Times of the pictures kept of a video (`client.media.picture`); absent when there are none. */
+  pictures?: Array<{ at_ms: number; start_ms: number; end_ms: number }>;
 }
 
 export interface MediaPlayback {
@@ -234,6 +278,16 @@ export interface MediaPlayback {
   start_ms: number;
   end_ms: number | null;
   expires_in: number | null;
+}
+
+/** What POST /api/v1/media/read-again queued. */
+export interface ReadWaitingResult {
+  /** Asset ids now queued. */
+  queued: string[];
+  /** Waiting items that cannot be read, with the code `readAgain` would fail with. */
+  skipped: Array<{ asset_id: string; reason: string }>;
+  /** More than 100 were waiting: call again. */
+  more: boolean;
 }
 
 /** What POST /api/v1/media/speakers/forget removed. */
@@ -312,6 +366,8 @@ export interface MediaUploadOptions extends CallOptions {
   language?: string;
   /** false: keep the evidence but do not run speech-to-text (attach a transcript later). */
   transcribe?: boolean;
+  /** Videos, false: do not read the text shown on the screen (slides, a shared screen). */
+  read_screens?: boolean;
   /** Images: the message the image came with. */
   context?: string;
   /** Images: what a screen-capture client knows about the screen. */
@@ -357,8 +413,24 @@ export interface AskSourceMedia {
   start_ms: number | null;
   end_ms: number | null;
   speakers: string[];
+  /** What a video showed, with pictures kept of it: `client.media.picture(asset_id, { at_ms })`. */
+  pictures?: true;
   /** API path for a short-lived URL that plays (or shows) this part; see `client.media.playbackFor`. */
   playback: string;
+}
+
+/** What `client.media.picture` returns. */
+export interface MediaPicture {
+  id: string;
+  url: string;
+  media_type: 'image/jpeg';
+  /** When it was taken and while it was on the screen; null for an image. */
+  at_ms: number | null;
+  start_ms: number | null;
+  end_ms: number | null;
+  covers: boolean;
+  /** Seconds the URL is valid. */
+  expires_in: number;
 }
 
 /** One entry of `media_citations` on an /ask answer: the transcript line an answer sentence rests on. */
@@ -375,6 +447,8 @@ export interface MediaCitation {
   quote: string;
   playback: string;
   score: number;
+  /** Words of the sentence that the quoted line(s) do not say; absent when there are none. */
+  words_not_in_quote?: string[];
   /** SHA-256 (hex) of the cited line(s) exactly as stored in the window memory, joined by "\n". */
   lines_sha256: string;
   /** Version of the window memory the lines were read from. */
@@ -512,6 +586,32 @@ export class TranscriptOperations {
   }
 
   /**
+   * Store a transcript file as you downloaded it from Zoom, Teams, Google Meet, Otter or YouTube: VTT, SRT, SBV, text
+   * or Word. The server reads speakers and times; `file` in the result says what it found and what it left open.
+   * @param file The file's text, or its bytes
+   * @param req The file's `name` (gives the title; Zoom's holds the start time), and any field of `add` but segments
+   * @param options Call options
+   */
+  async addFile(
+    file: string | Bytes,
+    req: Omit<TranscriptRequest, 'segments'> & { name?: string } = {},
+    options?: CallOptions
+  ): Promise<TranscriptResult> {
+    const { name, ...rest } = req;
+    const content =
+      typeof file === 'string'
+        ? { content: file }
+        : { content_base64: toBase64(await toBytes(file)) };
+    return this.http.request<TranscriptResult>({
+      method: 'POST',
+      path: '/api/v1/transcripts',
+      body: { ...rest, file: defined({ name, ...content }) },
+      replaySafe: req.external_id !== undefined,
+      ...pass(options),
+    });
+  }
+
+  /**
    * Open a live recording (POST /api/v1/transcripts with `live: true`). Send segments with `append` as they are
    * spoken; `finish` closes it.
    * @param req Title, start time, speakers, namespace, external_id, ...; segments optional
@@ -529,7 +629,8 @@ export class TranscriptOperations {
 
   /**
    * Append segments to a live recording (POST /api/v1/transcripts/:id/segments). Safe to resend: a repeated segment
-   * (same speaker, start and text) is skipped. 409 LIVE_APPEND_BUSY means another append is running; retry.
+   * (same speaker, start and text) is skipped. While another append is running the server answers 409 LIVE_APPEND_BUSY;
+   * the append is sent again after a short wait, up to `maxRetries` times.
    * @param assetId The live recording
    * @param segments New segments, in order
    * @param opts `final: true` also closes the recording; call options
@@ -632,6 +733,7 @@ export class MediaOperations {
         external_id: options.external_id,
         language: options.language,
         transcribe: options.transcribe,
+        read_screens: options.read_screens,
         context: options.context,
         screen: options.screen,
         keep_place: options.keep_place,
@@ -775,6 +877,23 @@ export class MediaOperations {
   }
 
   /**
+   * The picture kept of a video at a moment, or a stored image (GET /api/v1/media/:id/picture), as a short-lived URL.
+   * `covers` is false when no picture was kept of that moment: it is then the last one before it.
+   * @param id Asset id
+   * @param opts The moment, in milliseconds
+   * @param opts.at_ms Milliseconds from the start (default 0)
+   * @param options Call options
+   */
+  picture(id: string, opts: { at_ms?: number } = {}, options?: CallOptions): Promise<MediaPicture> {
+    return this.http.request<MediaPicture>({
+      method: 'GET',
+      path: `/api/v1/media/${encodeURIComponent(id)}/picture`,
+      params: { at_ms: opts.at_ms },
+      ...pass(options),
+    });
+  }
+
+  /**
    * The playback URL for an /ask source (`source.media`), a media citation, or a citation's `media`.
    * @param target Anything carrying a `playback` path, directly or under `media`
    * @param target.playback A playback path (media citations, a source's `media`)
@@ -841,6 +960,35 @@ export class MediaOperations {
   }
 
   /**
+   * Transcribe a stored recording that has no transcript, or describe a stored picture again, e.g. with a better
+   * vision model (POST /api/v1/media/:id/read-again). `waitFor(id)` waits for it. If the reading fails, the item
+   * stays as it was and `read_again` on `get(id)` says why.
+   * @param id Asset id
+   * @param options Call options
+   */
+  readAgain(id: string, options?: CallOptions): Promise<{ asset_id: string; status: string }> {
+    return this.http.request({
+      method: 'POST',
+      path: `/api/v1/media/${encodeURIComponent(id)}/read-again`,
+      ...pass(options),
+    });
+  }
+
+  /**
+   * Read everything still waiting for a speech key or a vision model (POST /api/v1/media/read-again), oldest first,
+   * at most 100 a call.
+   * @param opts `namespace` limits it to one namespace; call options
+   */
+  readWaiting(opts: CallOptions & { namespace?: string } = {}): Promise<ReadWaitingResult> {
+    return this.http.request<ReadWaitingResult>({
+      method: 'POST',
+      path: '/api/v1/media/read-again',
+      body: opts.namespace ? { namespace: opts.namespace } : {},
+      ...pass(opts),
+    });
+  }
+
+  /**
    * Remove everything one person said across your recordings (POST /api/v1/media/speakers/forget; needs
    * memory:delete). Their lines leave every window (a window left empty is deleted), the earlier versions of those
    * windows are erased, their transcript lines are blanked and their speaker entries and aliases removed.
@@ -893,19 +1041,22 @@ export class MediaOperations {
   }
 
   /**
-   * Delete the asset, its memory windows and its files (DELETE /api/v1/media/:id; legal holds refuse).
+   * Delete the asset, its memory windows and its files (DELETE /api/v1/media/:id; legal holds refuse). When the
+   * answer was lost and the delete had to be sent again, the counts are not known and are left out.
    * @param id Asset id
    * @param options Call options
    */
   delete(
     id: string,
     options?: CallOptions
-  ): Promise<{ id: string; memories_deleted: number; files_deleted: boolean }> {
-    return this.http.request({
-      method: 'DELETE',
-      path: `/api/v1/media/${encodeURIComponent(id)}`,
-      ...pass(options),
-    });
+  ): Promise<{ id: string; memories_deleted?: number; files_deleted?: boolean }> {
+    return this.http
+      .request<{ id?: string; memories_deleted?: number; files_deleted?: boolean }>({
+        method: 'DELETE',
+        path: `/api/v1/media/${encodeURIComponent(id)}`,
+        ...pass(options),
+      })
+      .then((answer) => ({ ...answer, id }));
   }
 
   /**

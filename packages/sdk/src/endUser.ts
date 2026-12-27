@@ -12,6 +12,7 @@
  */
 
 import { HttpClient } from './http-client';
+import type { ForgetChoice, ForgetChosenResult, ForgetPage } from './portability';
 import type { PiyAPIClientConfig } from './types';
 
 /** What an end-user token may do. */
@@ -274,7 +275,10 @@ export class EndUserClient {
     });
   }
 
-  /** Correct a memory's text (needs the correct right); the old text is kept as a version. */
+  /**
+   * Correct a memory's text (needs the correct right); the old text is kept as a version. `forgetPrevious` erases it
+   * instead, which needs the forget right too.
+   */
   async correct(
     id: string,
     content: string,
@@ -313,6 +317,40 @@ export class EndUserClient {
       method: 'POST',
       path: '/api/v1/end-user/memories/forget',
       body: { confirm_token: confirmToken },
+      replaySafe: false,
+    });
+  }
+
+  /**
+   * The messages that may state what the user asks to forget in their own words, five at a time, as lines, the ones
+   * that would go marked (needs read and forget). Changes nothing. For more: the page's confirm_token and the ids the
+   * user said are right. Server 2026-12-26+.
+   */
+  findToForget(
+    request: string,
+    options: { pageToken?: string; ticked?: string[] } = {}
+  ): Promise<ForgetPage> {
+    return this.http.request({
+      method: 'POST',
+      path: '/api/v1/end-user/memories/forget',
+      body: {
+        request,
+        ...(options.pageToken === undefined ? {} : { page_token: options.pageToken }),
+        ...(options.ticked === undefined ? {} : { ticked: options.ticked }),
+      },
+      replaySafe: true,
+    });
+  }
+
+  /** Cut what the user chose from the messages findToForget showed. Lines that were cut cannot be brought back. */
+  forgetChosen(
+    confirmToken: string,
+    choices: ForgetChoice[]
+  ): Promise<ForgetChosenResult & { erasure: EndUserErasure }> {
+    return this.http.request({
+      method: 'POST',
+      path: '/api/v1/end-user/memories/forget',
+      body: { confirm_token: confirmToken, forget: choices },
       replaySafe: false,
     });
   }

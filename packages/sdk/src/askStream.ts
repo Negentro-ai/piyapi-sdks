@@ -33,6 +33,7 @@ import { resolveEndUserId } from './endUserId';
 import { NetworkError, PiyAPIError, RequestAbortedError, TimeoutError } from './errors';
 import type { HttpClient } from './http-client';
 import { anySignal } from './http-client';
+import { ownFetch, refuseBareSuccess } from './ownFetch';
 import type { ResendPlan } from './resendPlan';
 import type { AskOptions, AskResponse } from './types';
 import { CLIENT_NAME, VERSION } from './version';
@@ -378,6 +379,8 @@ export function askStreamBody(
   for (const [key, value] of Object.entries({
     ...extra,
     history: turns && turns.length > 0 ? turns : undefined,
+    // The server refuses an empty list; writeSearches returns one when the model call failed.
+    alsoSearch: options.alsoSearch?.length ? options.alsoSearch : undefined,
     timezone: timezone ?? localTimeZone(),
   })) {
     if (value !== undefined) {
@@ -573,7 +576,7 @@ async function* streamEvents(
       const startTimer = setTimeout(() => halt('timeout'), startTimeout);
       try {
         try {
-          response = await fetch(url, {
+          response = await ownFetch(url, {
             method: 'POST',
             headers,
             body,
@@ -583,6 +586,9 @@ async function* streamEvents(
           const stopped = stopError();
           if (stopped) {
             throw stopped;
+          }
+          if (error instanceof PiyAPIError) {
+            throw error;
           }
           const message = error instanceof Error ? error.message : String(error);
           const cause = (error as { cause?: { code?: unknown } } | null)?.cause;
@@ -638,7 +644,8 @@ async function* streamEvents(
           })
         );
       }
-      const obj = (json && typeof json === 'object' ? json : {}) as Record<string, unknown>;
+      refuseBareSuccess(json, response.status);
+      const obj = json as Record<string, unknown>;
       yield toEvent({ ...obj, done: true }, '');
       return;
     }

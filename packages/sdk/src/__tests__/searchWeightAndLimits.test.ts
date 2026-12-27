@@ -54,6 +54,20 @@ describe('search.hybrid weights', () => {
   });
 });
 
+describe('search with a text limit', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('sends maxTokens when given, on both searches, and not otherwise', async () => {
+    const bodies = mockFetch();
+    await client().search.hybrid('deadline', { maxTokens: 1000 });
+    await client().search.semantic('deadline', { maxTokens: 700 });
+    await client().search.hybrid('deadline');
+    expect(bodies.map((b) => b.maxTokens)).toEqual([1000, 700, undefined]);
+  });
+});
+
 describe('SDK_LIMITS', () => {
   it('carries the server caps', () => {
     expect(SDK_LIMITS).toEqual({

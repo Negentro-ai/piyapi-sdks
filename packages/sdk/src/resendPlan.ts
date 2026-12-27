@@ -45,13 +45,20 @@ export function isServerBusy(error: unknown): error is PiyAPIError {
 }
 
 /**
- * A resend that reached the server while the first request under its Idempotency-Key was still running: nothing
- * ran for it, and resending after Retry-After returns the first request's response.
+ * The 409 codes that say the first request is still running (the same Idempotency-Key, one import at a time, the same
+ * external_id, the last append to a live recording). Nothing ran for the refused one, and once the first is done a resend gets its result: after a lost
+ * answer the caller was told of a conflict while their own import was finishing (REL-64, 25 Dec 2026).
  */
-function isIdempotencyInProgress(error: unknown): error is PiyAPIError {
-  return (
-    error instanceof PiyAPIError && error.status === 409 && error.code === 'IDEMPOTENCY_IN_PROGRESS'
-  );
+const STILL_RUNNING: ReadonlySet<string> = new Set([
+  'IDEMPOTENCY_IN_PROGRESS',
+  'IMPORT_IN_PROGRESS',
+  'TRANSCRIPT_IN_PROGRESS',
+  'LIVE_APPEND_BUSY',
+]);
+
+/** A resend that reached the server while the first request was still running (see STILL_RUNNING). */
+function isFirstStillRunning(error: unknown): error is PiyAPIError {
+  return error instanceof PiyAPIError && error.status === 409 && STILL_RUNNING.has(error.code);
 }
 
 /** Milliseconds that only move forward: a clock set back would otherwise stretch the busy allowance. */
@@ -138,8 +145,8 @@ export class ResendPlan {
       const ms = error.retryAfter * 1000;
       return ms <= MAX_RETRY_AFTER_MS ? ms : null;
     }
-    // The first attempt under this Idempotency-Key is still running: resending after the wait gets its response.
-    if (isIdempotencyInProgress(error)) {
+    // The first attempt is still running: resending after the wait gets its response.
+    if (isFirstStillRunning(error)) {
       const ms = this.retryAfterMs(error, this.resends);
       return ms <= MAX_RETRY_AFTER_MS ? ms : null;
     }

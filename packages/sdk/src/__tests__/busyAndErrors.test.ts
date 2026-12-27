@@ -7,6 +7,7 @@
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
 
+import '../askStream';
 import { PiyAPIClient } from '../client';
 import {
   AuthenticationError,
@@ -20,6 +21,7 @@ import {
   ValidationError,
   parseRetryAfter,
 } from '../errors';
+import { refuseBareSuccess } from '../ownFetch';
 
 const baseUrl = 'https://api.test.piyapi.io';
 
@@ -276,6 +278,115 @@ describe('D12: typed errors fall back to the HTTP status', () => {
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(PermissionError);
     expect(err).toMatchObject({ status: 403 });
+  });
+
+  it('a 2xx page, an empty 200 or another server’s JSON is an error, never a stored or deleted memory', async () => {
+    const html = {
+      status: 200,
+      raw: '<html>parked</html>',
+      headers: { 'Content-Type': 'text/html' },
+    };
+    const calls = mockFetch(html);
+    const err = await client()
+      .memories.create({ content: 'x' })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PiyAPIError);
+    expect(err).toMatchObject({ code: 'NOT_PIYAPI', status: 200 });
+    expect((err as Error).message).not.toContain('parked');
+    expect(calls).toHaveLength(1);
+    const id = '2b1c4e7a-0f3d-4c55-9b2a-6c1d2e3f4a5b';
+    const writes = [
+      () => client().memories.create({ content: 'x' }),
+      () => client().memories.update(id, { content: 'x' }),
+      () => client().memories.delete(id),
+      () => client().memories.batchCreate([{ content: 'x' }]),
+      () => client().memories.batchDelete([id]),
+      () => client().conversations.ingest({ messages: [{ role: 'user', content: 'x' }] }),
+    ];
+    for (const [response, code] of [
+      [{ status: 200, raw: '' }, 'NOT_PIYAPI'],
+      [{ status: 200, body: { ok: true } }, 'NOT_PIYAPI'],
+      [{ status: 200, body: { success: true, message: 'Welcome' } }, 'NOT_PIYAPI'],
+      [{ status: 200, raw: 'null' }, 'NOT_PIYAPI'],
+      [{ status: 200, body: { hello: 'world' } }, 'NOT_CONFIRMED'],
+      [{ status: 204 }, 'NOT_CONFIRMED'],
+    ] as const) {
+      for (const write of writes) {
+        mockFetch(response);
+        await expect(write()).rejects.toMatchObject({ code });
+      }
+    }
+    mockFetch({ status: 200, body: { deleted: true, id } });
+    await expect(client().memories.delete(id)).resolves.toBeUndefined();
+  });
+
+  it('a read that another server answered is an error, never an empty list or an empty answer', async () => {
+    const reads: Array<() => Promise<unknown>> = [
+      () => client().memories.list(),
+      () => client().memories.get('m'),
+      () => client().search.semantic({ query: 'x' }),
+      () => client().search.hybrid({ query: 'x' }),
+      () => client().context.retrieve({ query: 'x' }),
+      () => client().ask('x'),
+      () => client().feedback.pin('m'),
+      async () => {
+        for await (const event of client().askStream('x')) {
+          void event;
+        }
+      },
+    ];
+    for (const body of [{ ok: true }, { success: true }, { status: 'ok', version: '1' }]) {
+      for (const read of reads) {
+        mockFetch({ status: 200, body, headers: { 'Content-Type': 'application/json' } });
+        await expect(read(), read.toString()).rejects.toMatchObject({ code: 'NOT_PIYAPI' });
+      }
+    }
+    mockFetch({ status: 204 });
+    await expect(client().memories.get('m')).rejects.toMatchObject({ code: 'NOT_CONFIRMED' });
+    // PiyAPI's own short answers are not refused: GET /memories/:id/versions/:versionId, an empty list.
+    for (const body of [{ version: { id: 'v' } }, { memories: [] }, [], { deleted: false }]) {
+      expect(() => refuseBareSuccess(body, 200)).not.toThrow();
+    }
+    for (const body of [{}, null, 'ok', 1, { version: '1.2', status: null }]) {
+      expect(() => refuseBareSuccess(body, 200)).toThrow(/did not come from PiyAPI/);
+    }
+  });
+
+  it('a redirect is followed on the same host only: neither the key nor the text goes elsewhere', async () => {
+    const seen: Array<[string, string | undefined, unknown]> = [];
+    const redirecting = (location: string | null) => {
+      seen.length = 0;
+      global.fetch = (async (url: string, init: RequestInit) => {
+        seen.push([String(url), init.method, init.body]);
+        expect(init.redirect).toBe('manual');
+        return seen.length === 1
+          ? new Response(null, { status: 307, headers: location ? { location } : {} })
+          : Response.json({ memory: { id: 'm' }, answer: 'a' });
+      }) as typeof fetch;
+    };
+    const create = () => client().memories.create({ content: 'SECRET' });
+    for (const location of [
+      'https://elsewhere.example/api/v1/memories',
+      'https://api.test.evil.example/x',
+      'http://',
+      null,
+    ]) {
+      redirecting(location);
+      await expect(create()).rejects.toMatchObject({ code: 'NOT_PIYAPI' });
+      expect(seen).toHaveLength(1);
+      redirecting(location);
+      await expect(
+        (async () => {
+          for await (const _ of client().askStream('SECRET')) void _;
+        })()
+      ).rejects.toMatchObject({ code: 'NOT_PIYAPI' });
+      expect(seen).toHaveLength(1);
+    }
+    redirecting('/moved');
+    await expect(create()).resolves.toMatchObject({ id: 'm' });
+    expect(seen[1][1]).toBe('POST');
+    expect(seen[1][2]).toBe(seen[0][2]);
+    expect(new URL(seen[1][0]).pathname).toBe('/moved');
   });
 
   it('404 with another code is a NotFoundError', async () => {

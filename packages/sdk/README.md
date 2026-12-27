@@ -329,6 +329,34 @@ const preview = await client.forgetMemories({ namespace: 'ops', ref: shipment })
 if (preview.confirm_token) await client.confirmForget(preview.confirm_token);
 ```
 
+## Forget something in a person's own words
+
+"Please forget my landlord's phone number": the number is one line of a longer message, and may stand in several.
+`findToForget` returns up to five messages that may state it, as numbered lines, the lines that would go marked.
+Show them, let the person choose, and `forgetChosen` cuts only that. Servers from 2026-12-26.
+
+```typescript
+const page = await client.findToForget({
+  namespace: 'personal',
+  request: "Please forget my landlord's phone number",
+});
+for (const m of page.items) {
+  for (const l of m.lines) console.log(l.marked ? 'x' : ' ', l.line, l.text);
+}
+
+// What the person chose. An id alone cuts the marked lines; words are replaced by [removed].
+const done = await client.forgetChosen(page.confirm_token!, [
+  { id: page.items[0].id, lines: [2] },
+  // { id, words: ['98765 43210'] }   { id, whole: true }
+]);
+
+// Other messages that still say what was cut, with a token of their own. Not looked for: 'unchecked'.
+if (done.still_said && done.still_said !== 'unchecked') console.log(done.still_said.items);
+```
+
+Five more: call `findToForget` again with `pageToken: page.confirm_token!` and `ticked`, the ids the person said are
+right; the next page also looks for what those say. Lines that were cut cannot be brought back.
+
 ## Shared namespaces
 
 When one namespace holds several people's conversations (a support bot, a household or team assistant), label
@@ -531,7 +559,17 @@ const cite = res.media_citations?.[0];
 if (cite) console.log(cite.quote, (await client.media.playbackFor(cite)).url);
 ```
 
-Also `client.media.get`, `list`, `transcript`, `playback`, `renameSpeaker` and `delete` (see `docs/MEDIA.md`).
+A transcript you downloaded goes in as it is (VTT, SRT, SBV, or a text or Word file with names and times):
+
+```ts
+const { file } = await client.transcripts.addFile(readFileSync('meeting.vtt', 'utf8'), {
+  name: 'meeting.vtt',
+});
+console.log(file?.notes); // what the file left open, for example its date
+```
+
+Also `client.media.get`, `list`, `transcript` (with `screens`, the text a video showed), `picture(id, { at_ms })` (what
+a video showed at that moment), `readAgain`, `playback`, `renameSpeaker` and `delete` (see `docs/MEDIA.md`).
 
 ## Usage Analytics
 
@@ -586,6 +624,47 @@ for (const day of trends) {
   );
 }
 ```
+
+## Agent loops: searches first
+
+A request often depends on something it does not name: "tell Jordan where to leave feedback on the mockup" needs "design
+review happens in the Figma file". Let your model write a few short searches before it sees any memory, and send them
+with the request:
+
+```ts
+import { writeSearches } from '@piyapi/sdk';
+
+// myModel: your own call, with your key. It gets one prompt (the request, no memories) and returns the reply's text.
+const alsoSearch = await writeSearches(userRequest, (prompt) => myModel(prompt));
+const memory = await client.ask(userRequest, { purpose: 'agent', alsoSearch });
+```
+
+Order matters: with the memories already in front of it, a model rarely thinks something is missing. If the model call
+fails, `writeSearches` returns an empty list and the request goes without. `searchesPrompt` and `parseSearches` are the
+two halves, for a loop that makes its own call. Works the same with `askStream` and `context.retrieve`.
+
+When to use it: requests that depend on things they do not say. In our test (22 Dec 2026, 116 agent tasks, four runs each
+way, a small free model as agent and judge) it brought in facts the request alone did not, but the agent passed only about 2 to 3
+more of the 58 hardest tasks, within chance, for about 25% more input tokens. Try it on your own tasks before you keep it.
+
+## Search wide, read few
+
+A question worded differently from the note usually finds it, but often below the first ten results. Ask for 50 and let your
+own small model pick what is worth reading:
+
+```ts
+import { pickNotes } from '@piyapi/sdk';
+
+const { results } = await client.search.hybrid(question, { limit: 50 });
+const best = await pickNotes(question, results, (prompt) => myModel(prompt)); // 10 results, or { keep: 5 }
+```
+
+The model's picks come first and the search's own order fills up the rest. If the model call fails, you get the first
+results. `pickPrompt` and `applyPicks` are the two halves, for a loop that makes its own call.
+
+When to use it: when you want search results or a short context. In our test (27 Dec 2026, 550 questions over small
+memories, Claude Haiku 5.5 picking, answering and judging) it raised right answers from 418 to 452, with about 1,200 tokens.
+`client.ask` with `returnContextOnly` had 461 without any extra model call, with about 3,300 tokens: try that first.
 
 ## Agent loops: act or explain
 

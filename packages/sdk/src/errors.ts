@@ -223,8 +223,11 @@ export interface ActionableErrorInfo {
   upgradeUrl: string;
 }
 
-/** Default upgrade URL */
-const DEFAULT_UPGRADE_URL = 'https://app.aimemory.io/billing/upgrade';
+/**
+ * Upgrade URL when the server sends none: the PiyAPI dashboard, the same link as the server's usage alert emails
+ * (FRONTEND_URL/billing/upgrade). It was https://app.aimemory.io/..., a domain PiyAPI does not use.
+ */
+const DEFAULT_UPGRADE_URL = 'https://app.piyapi.cloud/billing/upgrade';
 
 /**
  * Storage limit exceeded error (403)

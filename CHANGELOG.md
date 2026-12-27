@@ -2,6 +2,34 @@
 
 Every published version of the PiyAPI client libraries, newest first. Dates are publication dates on npm or PyPI.
 
+## 27 December 2026: your model picks from a wide search, and forgetting in a person's own words
+
+| Package | Version |
+| --- | --- |
+| `@piyapi/sdk` | 1.4.0 |
+
+No method or export was removed or renamed.
+
+- **New:**
+  - `pickNotes`: ask search for 50 results and let your own small model pick what to read. Its picks come first and the
+    search's own order fills up the rest; if the model call fails, you get the first results. In our test (550 questions
+    over small memories, Claude Haiku 5.5) right answers from 10 results went from 418 to 452. `ask` with
+    `returnContextOnly` had 461 without an extra model call, so try that first.
+  - `writeSearches`: your model writes a few searches before it sees any memory, for `alsoSearch`.
+  - `findToForget` and `forgetChosen`, also for end-user tokens: find the messages behind "please forget my landlord's
+    number", show their lines, and cut only what the person chose. Lines that were cut cannot be brought back. Needs a
+    server from 26 December 2026.
+  - `transcripts.addFile` takes a downloaded transcript as it is (VTT, SRT, SBV, text or Word). `media.picture`,
+    `media.readAgain` and `media.readWaiting`.
+  - `maxTokens` on search: cuts the results' text to a limit.
+- **Changed:**
+  - An answer that does not come from PiyAPI (a parked domain, a sign-in page, a wrong base URL) is now an error,
+    `NOT_PIYAPI` or `NOT_CONFIRMED`. It could be read as a saved or deleted memory before. A redirect to another host is
+    not followed, so your key and text do not go there. If you test against a stand-in server, let it answer as PiyAPI
+    does.
+  - A delete or import sent again after a lost answer reports what the first attempt did.
+  - `PLAN_PRICING` and the plan suggestion match the current plans.
+
 ## 24 December 2026: the AI SDK and LlamaIndex add-ons understand follow-up questions
 
 | Package | Version |

@@ -52,6 +52,51 @@ import type {
 import { PLAN_PRICING } from './types';
 import { PiyAPIError } from './errors';
 
+/** The error for a write whose answer does not show it happened: another server's JSON, not PiyAPI's. */
+function notConfirmed(what: string): PiyAPIError {
+  return new PiyAPIError(
+    `${what} was not confirmed: the answer is not what PiyAPI sends. Check the base URL and its domain.`,
+    'NOT_CONFIRMED',
+    200
+  );
+}
+
+/** A batch's answer, which lists what was done and what was not. */
+function batchOutcome<T extends BatchCreateResult | BatchDeleteResult>(result: T, what: string): T {
+  if (!Array.isArray(result?.successful) && !Array.isArray(result?.failed)) {
+    throw notConfirmed(what);
+  }
+  return result;
+}
+
+/**
+ * A batch delete sent again after a lost answer: what the first attempt deleted is "not found" the second time, and
+ * the caller asked for it to be gone (as a single delete's 404 is read then).
+ */
+function goneIsDeleted(answer: unknown): unknown {
+  const result = answer as BatchDeleteResult | null;
+  if (!Array.isArray(result?.successful) || !Array.isArray(result.failed)) {
+    return answer;
+  }
+  const gone = result.failed.filter((f) => f.error === 'Memory not found');
+  const failed = result.failed.filter((f) => f.error !== 'Memory not found');
+  const successful = [...result.successful, ...gone.map((f) => f.memoryId)];
+  return {
+    ...result,
+    successful,
+    failed,
+    summary: { ...result.summary, successful: successful.length, failed: failed.length },
+  };
+}
+
+/** The memory a write answered with. */
+function memoryIn(response: { memory?: Memory } | null | undefined, what: string): Memory {
+  if (typeof response?.memory?.id !== 'string') {
+    throw notConfirmed(what);
+  }
+  return response.memory;
+}
+
 /**
  * The error for an SDK method whose server route does not exist: the call rejects at once, naming the route,
  * instead of sending a request that can only get a 404.
@@ -209,6 +254,8 @@ export class PiyAPIClient {
       refsAny: undefined,
       refs_any: rest.refsAny === undefined ? undefined : refsAnyOf(rest.refsAny),
       history: turns && turns.length > 0 ? turns : undefined,
+      // The server refuses an empty list; writeSearches returns one when the model call failed.
+      alsoSearch: rest.alsoSearch?.length ? rest.alsoSearch : undefined,
       timezone: timezone ?? localTimeZone(),
     })) {
       if (value !== undefined) {
@@ -319,29 +366,14 @@ export class PiyAPIClient {
    * @internal
    */
   private selectPlan(memories: number, monthlySearches: number): PlanType {
-    // Check if usage fits within free tier
-    if (memories <= PLAN_PRICING.free.memories && monthlySearches <= PLAN_PRICING.free.searches) {
-      return 'free';
-    }
-
-    // Check if usage fits within pro tier (with reasonable overage)
-    if (
-      memories <= PLAN_PRICING.pro.memories * 1.5 &&
-      monthlySearches <= PLAN_PRICING.pro.searches * 1.5
-    ) {
-      return 'pro';
-    }
-
-    // Check if usage fits within team tier (with reasonable overage)
-    if (
-      memories <= PLAN_PRICING.team.memories * 1.5 &&
-      monthlySearches <= PLAN_PRICING.team.searches * 1.5
-    ) {
-      return 'team';
-    }
-
-    // For very high usage, recommend enterprise
-    return 'enterprise';
+    // The cheapest plan whose included memories and searches cover the usage. No plan bills overage (usage past a
+    // limit is refused), so there is no slack over a plan's limits; starter was skipped before (20 Dec 2026).
+    const plans: PlanType[] = ['free', 'starter', 'pro', 'team'];
+    const fits = plans.find(
+      (plan) =>
+        memories <= PLAN_PRICING[plan].memories && monthlySearches <= PLAN_PRICING[plan].searches
+    );
+    return fits ?? 'enterprise';
   }
 }
 
@@ -381,9 +413,8 @@ class MemoryOperations {
       body: withEndUser(input, this.http.endUserId, 'end_user_id'),
       ...callOptions(options),
     });
-    return response.replaced
-      ? { ...response.memory, replaced: response.replaced }
-      : response.memory;
+    const memory = memoryIn(response, 'The save');
+    return response.replaced ? { ...memory, replaced: response.replaced } : memory;
   }
 
   /**
@@ -432,7 +463,7 @@ class MemoryOperations {
       path: `/api/v1/memories/${id}`,
       ...callOptions(options),
     });
-    return response.memory;
+    return memoryIn(response, 'The read');
   }
 
   /**
@@ -658,7 +689,7 @@ class MemoryOperations {
       body: input,
       ...callOptions(options),
     });
-    return response.memory;
+    return memoryIn(response, 'The update');
   }
 
   /**
@@ -672,11 +703,14 @@ class MemoryOperations {
    * ```
    */
   async delete(id: string, options: CallOptions = {}): Promise<void> {
-    await this.http.request<void>({
+    const response = await this.http.request<{ deleted?: unknown } | null | undefined>({
       method: 'DELETE',
       path: `/api/v1/memories/${id}`,
       ...callOptions(options),
     });
+    if (response?.deleted !== true) {
+      throw notConfirmed('The deletion');
+    }
   }
 
   /**
@@ -699,7 +733,7 @@ class MemoryOperations {
     memories: CreateMemoryInput[],
     options: CallOptions = {}
   ): Promise<BatchCreateResult> {
-    return this.http.request<BatchCreateResult>({
+    const result = await this.http.request<BatchCreateResult>({
       method: 'POST',
       path: '/api/v1/memories/batch',
       body: {
@@ -719,6 +753,7 @@ class MemoryOperations {
       // Up to 100 memories are embedded and stored in one request: the server's write timeout, as for ingest.
       timeout: options.timeout ?? Math.max(this.http.defaultTimeout, BATCH_WRITE_TIMEOUT_MS),
     });
+    return batchOutcome(result, 'The saves');
   }
 
   /**
@@ -738,12 +773,14 @@ class MemoryOperations {
    * ```
    */
   async batchDelete(memoryIds: string[], options: CallOptions = {}): Promise<BatchDeleteResult> {
-    return this.http.request<BatchDeleteResult>({
+    const result = await this.http.request<BatchDeleteResult>({
       method: 'DELETE',
       path: '/api/v1/memories/batch',
       body: { memoryIds },
+      afterResend: goneIsDeleted,
       ...callOptions(options),
     });
+    return batchOutcome(result, 'The deletions');
   }
 
   /**
@@ -866,6 +903,9 @@ class SearchOperations {
     }
     if (options.limit !== undefined) {
       formatted.limit = options.limit;
+    }
+    if (options.maxTokens !== undefined) {
+      formatted.maxTokens = options.maxTokens;
     }
     if (options.minSimilarity !== undefined) {
       formatted.minSimilarity = options.minSimilarity;
@@ -1108,7 +1148,7 @@ class ContextOperations {
     if (options.topK !== undefined) body.top_k = options.topK;
     if (options.readerClass !== undefined) body.reader_class = options.readerClass;
     // The caller's own searches (servers from 18 Dec 2026; older ones ignore them).
-    if (options.alsoSearch !== undefined) body.also_search = options.alsoSearch;
+    if (options.alsoSearch?.length) body.also_search = options.alsoSearch;
     // Lean's point in time and the question's day (servers from 8 Dec 2026; older ones ignore them).
     if (options.asOf !== undefined) body.as_of = isoOf(options.asOf);
     if (options.queryDate !== undefined) body.query_date = isoOf(options.queryDate);
@@ -1371,6 +1411,7 @@ export class GraphOperations {
       method: 'POST',
       path: '/api/v1/graph/relationships',
       body: { sourceId, targetId, type: relationship },
+      replaySafe: true, // the same two memories and type are one link
     });
   }
 
@@ -1476,6 +1517,10 @@ export class ConversationOperations {
         timeout: options.timeout ?? Math.max(this.http.defaultTimeout, INGEST_TIMEOUT_MS),
         signal: options.signal,
       });
+      // Every answer names the conversation; without it, nothing shows that these messages were stored.
+      if (typeof r?.conversation_id !== 'string') {
+        throw notConfirmed('The conversation');
+      }
       responses.push(r);
       // Later requests continue the conversation the server named.
       conversationId = conversationId ?? r.conversation_id;
@@ -1630,6 +1675,7 @@ export class FeedbackOperations {
     await this.http.request<void>({
       method: 'POST',
       path: `/api/v1/feedback/${memoryId}/pin`,
+      replaySafe: true, // a pinned memory stays pinned
     });
   }
 
