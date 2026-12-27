@@ -2900,6 +2900,8 @@ function transcriptMessages(entries, includeTools, startSkipping = false) {
         // A turn the app or an agent started: a #nosave typed in it hides that turn, not the person's own before it
         // (23 Dec 2026, test-hook-model.cjs). One that goes on with a stopped turn is part of it. Neither ends a skip.
         turnStart = items.length;
+        // The first copies belong to the turn before: a #nosave here hid that turn's prompt as well (27 Dec 2026).
+        firstCopies = [];
       }
       if (
         kind === 'harness' &&

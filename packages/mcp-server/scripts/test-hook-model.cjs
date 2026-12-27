@@ -22,7 +22,9 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'piyapi-model-'));
 for (const k of Object.keys(process.env)) {
   // The CI names as well (inCI in the hook): a hook that runs in CI saves nothing, so on GitHub every turn was "lost".
   if (
-    /^(PIYAPI_(?!SIM_)|CLAUDE|CODEX|(CI|GITHUB_ACTIONS|GITLAB_CI|BUILDKITE|CIRCLECI|JENKINS_URL|TF_BUILD)$)/.test(k)
+    /^(PIYAPI_(?!SIM_)|CLAUDE|CODEX|(CI|GITHUB_ACTIONS|GITLAB_CI|BUILDKITE|CIRCLECI|JENKINS_URL|TF_BUILD)$)/.test(
+      k
+    )
   ) {
     delete process.env[k];
   }
@@ -816,6 +818,15 @@ const FOUND = {
     nosave,
     { do: 'reply', s: 0, stop: 'none' },
     ...turn(),
+  ],
+  'a prompt is sent again after a stop, and a #nosave turn of the app follows': [
+    claude,
+    { do: 'prompt', s: 0 },
+    { do: 'steer', s: 0 },
+    { do: 'reply', s: 0, interrupted: true, silent: true, stop: 'none' },
+    { do: 'prompt', s: 0, again: true },
+    { do: 'reply', s: 0, stop: 'batch' },
+    { do: 'prompt', s: 0, nosave: 'prompt', app: '<side-sessions-event>' },
   ],
   'a Stop runs after the next one, whose send failed': [
     claude,
