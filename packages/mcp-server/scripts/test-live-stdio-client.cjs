@@ -11,6 +11,7 @@ async function testLiveMcp() {
     env: {
       ...process.env,
       PIYAPI_API_KEY: API_KEY,
+      PIYAPI_MCP_PROFILE: 'full,branches', // it calls tools outside the default core profile
     },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
@@ -290,17 +291,17 @@ async function testLiveMcp() {
   }
   console.log(`✅ Cleaned up batch memories`);
 
-  // 18. Test Query Advisory Notice in list_memories
-  console.log('\n18. Testing Query Advisory Notice in list_memories...');
+  // 18. list_memories with words
+  console.log('\n18. Testing list_memories with words...');
   const listNoticeRes = await sendRequest('tools/call', {
     name: 'list_memories',
     arguments: { query: 'test query passed to list' },
   });
   const parsedListNotice = JSON.parse(listNoticeRes.content[0].text);
-  if (!parsedListNotice.notice) {
-    throw new Error('Expected list_memories to return advisory notice when query is provided');
+  if (!parsedListNotice.note || typeof parsedListNotice.complete !== 'boolean') {
+    throw new Error('Expected list_memories with words to say how it matched and whether the list is complete');
   }
-  console.log(`✅ list_memories returned helpful advisory notice: "${parsedListNotice.notice.substring(0, 60)}..."`);
+  console.log(`✅ list_memories with words: total ${parsedListNotice.total}, complete ${parsedListNotice.complete}`);
 
   // 19. Test Stringified JSON Messages in session_mine
   console.log('\n19. Testing Stringified JSON Messages in session_mine...');

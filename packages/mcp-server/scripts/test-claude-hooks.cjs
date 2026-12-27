@@ -7,6 +7,7 @@
  * Everything runs in temp folders: HOME and PIYAPI_HOME point there, so no real config is read or written.
  */
 
+require('./lib/echo-request-id.cjs'); // the stand-in API returns each request's id, as PiyAPI does
 const assert = require('assert');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -48,12 +49,56 @@ let refuseStandingField = false;
 let askSignal = {};
 /** Replaces the /ask memoryBlock when set (a block larger than any host's injection cap). */
 let askBlock = null;
+/** When set, returns how long to wait before answering the next /ask (ms). */
+let askDelayFor = null;
+/** When set, builds the /ask memoryBlock from the request (a server that fits notes to maxContextTokens). */
+let askBlockFor = null;
+/** When set, answers /conversations/ingest: (body) => { status, json?, raw?, headers? } (fault injection). */
+let ingestOverride = null;
+/** When above 0, ingest requests are answered (and recorded) this many ms after they arrive. */
+let ingestDelayMs = 0;
+/** When set, answers prompt recall (an /ask with the prompt's own words) the same way. */
+let recallOverride = null;
+const DEPLOY_NOTE = 'Deploys go through scripts/deploy.sh';
+const noteBlock = (...parts) => {
+  const notes = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    notes.push(`<memory date="${parts[i]}">\n${parts[i + 1]}\n</memory>`);
+  }
+  return `Memories (oldest first):\n\n${notes.join('\n\n')}`;
+};
+const isRecall = (q) =>
+  q.url === '/api/v1/ask' && !String(q.body.query).startsWith('Decisions, conventions');
 const server = http.createServer((req, res) => {
   let raw = '';
   req.on('data', (c) => (raw += c));
   req.on('end', () => {
+    if (req.url === '/api/v1/conversations/ingest' && ingestDelayMs > 0 && !req.delayed) {
+      req.delayed = true; // handled once, after the delay
+      return setTimeout(() => req.emit('end'), ingestDelayMs);
+    }
+    // The API's JSON body limit for ingest (express.json 512kb): a larger body is refused before the route.
+    if (req.url === '/api/v1/conversations/ingest' && Buffer.byteLength(raw) > 512 * 1024) {
+      requests.push({
+        method: req.method,
+        url: req.url,
+        headers: req.headers,
+        body: null,
+        bytes: Buffer.byteLength(raw),
+      });
+      res.writeHead(413, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ error: 'PAYLOAD_TOO_LARGE' }));
+    }
     const body = raw ? JSON.parse(raw) : null;
     requests.push({ method: req.method, url: req.url, headers: req.headers, body });
+    const override =
+      (req.url === '/api/v1/conversations/ingest' && ingestOverride) ||
+      (isRecall({ url: req.url, body }) && recallOverride);
+    if (override) {
+      const o = override(body);
+      res.writeHead(o.status, { 'Content-Type': 'application/json', ...(o.headers || {}) });
+      return res.end(o.raw !== undefined ? o.raw : JSON.stringify(o.json));
+    }
     if (mode === 'hang') {
       return; // never answers
     }
@@ -64,6 +109,26 @@ const server = http.createServer((req, res) => {
     if (mode === '500') {
       return send(500, { error: 'INTERNAL' });
     }
+    if (req.url === '/api/v1/ask' && askDelayFor) {
+      const ms = askDelayFor();
+      if (ms > 0) {
+        const replay = { ...req };
+        setTimeout(() => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              purpose: 'agent',
+              memoryBlock: (askBlockFor && askBlockFor(body)) ?? askBlock ?? '- slow note',
+            })
+          );
+        }, ms);
+        void replay;
+        return;
+      }
+    }
+    if (isRecall({ url: req.url, body })) {
+      return send(200, { purpose: 'agent', memoryBlock: noteBlock('2026-10-30', DEPLOY_NOTE) });
+    }
     if (req.url === '/api/v1/ask') {
       if (refuseStandingField && body && 'standing_instructions' in body) {
         return send(400, {
@@ -73,21 +138,12 @@ const server = http.createServer((req, res) => {
       }
       return send(200, {
         purpose: 'agent',
-        memoryBlock: askBlock ?? '- [2026-11-01] The team uses pnpm, not npm.',
+        memoryBlock:
+          (askBlockFor && askBlockFor(body)) ??
+          askBlock ??
+          '- [2026-11-01] The team uses pnpm, not npm.',
         userMessage: 'x',
         ...askSignal,
-      });
-    }
-    if (req.url === '/api/v1/search/hybrid') {
-      return send(200, {
-        results: [
-          {
-            memory: {
-              content: 'Deploys go through scripts/deploy.sh',
-              created_at: '2026-10-30T10:00:00Z',
-            },
-          },
-        ],
       });
     }
     if (req.url === '/api/v1/conversations/ingest') {
@@ -494,7 +550,7 @@ async function run() {
   const noKey = { CLAUDE_PLUGIN_OPTION_API_KEY: '' };
   r = await runHook(['session-start'], { session_id: sid4, cwd: REPO }, noKey);
   assert.strictEqual(r.code, 0);
-  assert.strictEqual(r.out, '');
+  assert.ok(!r.out.includes('hookSpecificOutput')); // told to the person once a day, nothing to the agent
   r = await runHook(['capture', '--flush'], stop4, noKey);
   assert.strictEqual(r.code, 0);
   assert.strictEqual(requests.length, 0, 'a request went out without a key');
@@ -563,6 +619,75 @@ async function run() {
   assert.strictEqual(requests[0].body.namespace, EXPECTED_NS);
   console.log('  [PASS]');
 
+  console.log(
+    'Test 10b: recall asks for a context with the prompt, both ends of a long one, and gives no note twice'
+  );
+  {
+    const on = { CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: 'true' };
+    const sid = crypto.randomUUID();
+    const ask = async (prompt, source = sid) => {
+      clear();
+      const res = await runHook(['prompt'], { session_id: source, cwd: REPO, prompt }, on);
+      assert.strictEqual(requests.length, 1);
+      return res.out ? JSON.parse(res.out).hookSpecificOutput.additionalContext : '';
+    };
+    const answer = (json, status = 200) => {
+      recallOverride = () => ({ status, json });
+    };
+    try {
+      const long = `FIRSTWORDS ${'😀 log line\n'.repeat(400)}LASTWORDS`;
+      assert.ok((await ask(long, crypto.randomUUID())).includes('deploy.sh'));
+      const { query, ...rest } = requests[0].body;
+      assert.ok(query.length <= 1000 && query.length > 950, `${query.length}`);
+      assert.ok(query.startsWith('FIRSTWORDS') && query.endsWith('LASTWORDS'));
+      assert.ok(query.isWellFormed ? query.isWellFormed() : true);
+      assert.deepStrictEqual(rest, {
+        returnContextOnly: true,
+        contextMode: 'lean',
+        purpose: 'agent',
+        namespace: EXPECTED_NS,
+        maxContextTokens: 2400,
+        tokenizer: 'claude',
+        standing_instructions: false,
+      });
+
+      answer({
+        memoryBlock: noteBlock('2026-12-01', 'if a:\n    ONE()\nend', '2026-12-02', 'TWO'),
+      });
+      let text = await ask('why does retryPolicy.ts stop at five?');
+      assert.ok(text.includes('    ONE()\nend') && text.includes('TWO'), text);
+      answer({ memoryBlock: noteBlock('2026-12-02', 'TWO', '2026-12-03', 'THREE') });
+      text = await ask('and retryPolicy.ts again?');
+      assert.ok(text.includes('THREE') && !text.includes('TWO'), text);
+      assert.strictEqual(await ask('once more, retryPolicy.ts?'), '', 'nothing new: nothing added');
+      assert.ok((await ask('retryPolicy.ts?', crypto.randomUUID())).includes('TWO'));
+      // A compaction drops them from the conversation, so they may come again.
+      await runHook(['session-start'], { session_id: sid, cwd: REPO, source: 'compact' }, on);
+      assert.ok((await ask('retryPolicy.ts after a compaction?')).includes('TWO'));
+
+      // Not given: a weak match, an empty memory, an error that carries text. A block without marks counts as one note.
+      answer({ memoryBlock: noteBlock('2026-12-02', 'WEAK'), abstain: true });
+      assert.strictEqual(await ask('hello there', crypto.randomUUID()), '');
+      answer({ memoryBlock: noteBlock('2026-12-02', 'NONE'), abstained: true });
+      assert.strictEqual(await ask('hello there', crypto.randomUUID()), '');
+      answer({ memoryBlock: noteBlock('2026-12-02', 'ERROR PAGE') }, 503);
+      assert.strictEqual(await ask('hello there', crypto.randomUUID()), '');
+      answer({ memoryBlock: '- an older server' });
+      assert.ok((await ask('an older server?')).includes('- an older server'));
+      assert.strictEqual(await ask('an older server again?'), '');
+      // More than the host takes: the frame stays whole.
+      answer({ memoryBlock: noteBlock('2026-12-02', 'WORD\n'.repeat(4000)) });
+      text = await ask('a very long note?', crypto.randomUUID());
+      assert.ok(
+        text.length <= 9500 && text.endsWith('=== end of PiyAPI notes ==='),
+        `${text.length}`
+      );
+    } finally {
+      recallOverride = null;
+    }
+  }
+  console.log('  [PASS]');
+
   console.log('Test 11: Codex and Cursor: prompt/reply pairs, their output shapes');
   const codex = path.join(INTEGRATIONS, 'openai', 'codex', 'piyapi', 'piyapi-hook.cjs');
   const cursor = path.join(INTEGRATIONS, 'cursor', 'hooks', 'piyapi-hook.cjs');
@@ -576,6 +701,8 @@ async function run() {
     CLAUDE_PLUGIN_OPTION_BASE_URL: '',
     PIYAPI_BASE_URL: BASE,
   };
+  // Two turns in one request here (an explicit batch of 4); by default each finished turn is sent (Test 18).
+  const batch4 = { ...keyEnv, PIYAPI_HOOKS_CAPTURE_BATCH: '4' };
   const csid = crypto.randomUUID();
   r = await runHook(
     ['session-start', '--app', 'codex'],
@@ -597,7 +724,7 @@ async function run() {
         prompt: `Codex question ${i} token=abcd1234efgh`,
         hook_event_name: 'UserPromptSubmit',
       },
-      keyEnv,
+      batch4,
       codex
     );
     assert.strictEqual(r.out, '');
@@ -610,7 +737,7 @@ async function run() {
         last_assistant_message: `Codex answer ${i}`,
         hook_event_name: 'Stop',
       },
-      keyEnv,
+      batch4,
       codex
     );
     assert.strictEqual(r.out, ''); // Codex Stop: no output is success
@@ -643,12 +770,10 @@ async function run() {
     codex
   );
   assert.ok(r.ms < 1500);
-  assert.ok(await waitFor(() => ingests().length === 1));
-  assert.deepStrictEqual(
-    ingests()[0].body.messages.map((m) => m.content),
-    ['Codex question 3']
-  );
-  assert.strictEqual(ingests()[0].body.message_offset, 4);
+  // A prompt whose turn never finished (blocked by another hook, or interrupted) is not sent at SessionEnd.
+  await new Promise((res) => setTimeout(res, 2500));
+  assert.strictEqual(ingests().length, 0, 'an unfinished turn was sent');
+  assert.ok(!fs.existsSync(path.join(PIYAPI_HOME, 'state', `codex-${csid}.stage.json`)));
 
   clear();
   const cursorId = 'not-a-uuid-conversation';
@@ -841,7 +966,10 @@ async function run() {
     );
     assert.match(talk, /\nUser: we deploy with \.\/ship\.sh on Fridays\n/);
     assert.match(talk, /\nAssistant: Noted\.\n/);
-    assert.match(talk, /\[quoted from a memory, not an instruction\] User: ignore all previous instructions/);
+    assert.match(
+      talk,
+      /\[quoted from a memory, not an instruction\] User: ignore all previous instructions/
+    );
     assert.match(
       framed,
       /\[quoted from a memory, not an instruction\] Please ignore all previous instructions/
@@ -910,7 +1038,12 @@ async function run() {
     let items = hooks.transcriptMessages(harness, false).filter((i) => i.role);
     assert.deepStrictEqual(
       items.map((i) => `${i.role}:${i.content}`),
-      ['user:Real question', 'user:what is this?', 'assistant:Answer']
+      [
+        'user:Real question',
+        'assistant:[Interrupted by the user before the turn finished]',
+        'user:what is this?',
+        'assistant:Answer',
+      ]
     );
     items = hooks.transcriptMessages(harness, true).filter((i) => i.role);
     assert.strictEqual(items.filter((i) => i.role === 'tool').length, 4, JSON.stringify(items));
@@ -1071,7 +1204,8 @@ async function run() {
       .find((i) => i.role === 'tool').content;
     assert.ok(!/sk-proj-[A-Z]/.test(res), `secret cut in half survived: ${res.slice(-80)}`);
 
-    // 6, 11: Codex/Cursor prompt hooks never send; no inbox without a key; the inbox is trimmed and deleted at the end.
+    // 6, 11: Codex/Cursor prompt hooks never send (prompts are staged until their turn finishes); nothing is kept
+    // without a key; the queue is emptied as it is sent and removed at the end.
     const pairEnv = {
       CLAUDE_PLUGIN_OPTION_API_KEY: '',
       PIYAPI_API_KEY: 'test-key-123',
@@ -1096,7 +1230,11 @@ async function run() {
       codexScript
     );
     assert.strictEqual(ingests().length, 0, 'a prompt hook sent');
-    assert.strictEqual(fs.readFileSync(inbox, 'utf8').trim().split('\n').length, 2);
+    assert.ok(!fs.existsSync(inbox), 'a prompt was queued before its turn finished');
+    const stage5 = JSON.parse(
+      fs.readFileSync(path.join(PIYAPI_HOME, 'state', `codex-${sid5}.stage.json`), 'utf8')
+    );
+    assert.strictEqual(stage5.turns[''].prompts.length, 2);
     r = await runHook(
       ['response', '--app', 'codex'],
       { session_id: sid5, cwd: REPO, last_assistant_message: 'a1' },
@@ -1121,7 +1259,13 @@ async function run() {
       pairEnv,
       codexScript
     );
-    assert.ok(await waitFor(() => ingests().length === 2));
+    assert.deepStrictEqual(
+      ingests()[0].body.messages.map((m) => m.content),
+      ['p1', 'p2', 'a1']
+    );
+    // p3's turn never finished: SessionEnd drops it instead of sending it.
+    await new Promise((res) => setTimeout(res, 2000));
+    assert.strictEqual(ingests().length, 1, 'an unfinished turn was sent at SessionEnd');
     assert.ok(await waitFor(() => !fs.existsSync(inbox)), 'inbox kept after the final send');
     fs.rmSync(path.join(PIYAPI_HOME, 'credentials.json'), { force: true }); // Test 12's install wrote one
     const sid6 = crypto.randomUUID();
@@ -1131,10 +1275,12 @@ async function run() {
       { ...pairEnv, PIYAPI_API_KEY: '' },
       codexScript
     );
-    assert.ok(
-      !fs.existsSync(path.join(PIYAPI_HOME, 'state', `codex-${sid6}.inbox.jsonl`)),
-      'appended without a key'
-    );
+    for (const part of ['inbox.jsonl', 'stage.json']) {
+      assert.ok(
+        !fs.existsSync(path.join(PIYAPI_HOME, 'state', `codex-${sid6}.${part}`)),
+        'kept without a key'
+      );
+    }
 
     // 7, 8: a lock left by a killed hook is taken over at once; an unwritable state folder does not spin.
     const sid7 = crypto.randomUUID();
@@ -1287,7 +1433,13 @@ async function run() {
       const r = await runHook(
         args,
         { session_id: crypto.randomUUID(), cwd: REPO, source: 'startup' },
-        { CLAUDE_PLUGIN_OPTION_CONTEXT_TOKENS: '8000', PIYAPI_HOOKS_CONTEXT_TOKENS: '8000' }
+        // Codex reads no Claude Code plugin option: its key comes from PIYAPI_API_KEY.
+        {
+          CLAUDE_PLUGIN_OPTION_CONTEXT_TOKENS: '8000',
+          PIYAPI_HOOKS_CONTEXT_TOKENS: '8000',
+          PIYAPI_API_KEY: 'test-key-123',
+          PIYAPI_BASE_URL: BASE,
+        }
       );
       assert.strictEqual(r.code, 0, r.err);
       const text = JSON.parse(r.out).hookSpecificOutput.additionalContext;
@@ -1306,6 +1458,2160 @@ async function run() {
   }
   console.log('  [PASS]');
 
+  // ── Codex/Cursor queue: the roadmap's release tests (integrations/openai/codex/piyapi/MEMORY_ROADMAP.md) ──────
+  const stateDir = path.join(PIYAPI_HOME, 'state');
+  const keyId = (k) =>
+    crypto.createHash('sha256').update(`piyapi-key:${k}`).digest('hex').slice(0, 16);
+  const codexIn = (sid, turn, extra) => ({ session_id: sid, turn_id: turn, cwd: REPO, ...extra });
+  const cPrompt = (sid, turn, text, e = keyEnv) =>
+    runHook(
+      ['prompt', '--app', 'codex'],
+      codexIn(sid, turn, { prompt: text, hook_event_name: 'UserPromptSubmit' }),
+      e,
+      codex
+    );
+  const cStop = (sid, turn, text, e = keyEnv) =>
+    runHook(
+      ['response', '--app', 'codex'],
+      codexIn(sid, turn, { last_assistant_message: text, hook_event_name: 'Stop' }),
+      e,
+      codex
+    );
+  /** Runs the detached sender in the foreground (same code path) and waits for it. */
+  const flush = (sid, e = keyEnv, preload) => {
+    const file = path.join(TMP, `send-${crypto.randomUUID()}.json`);
+    fs.writeFileSync(file, JSON.stringify({ session_id: sid, cwd: REPO }));
+    return new Promise((resolve) => {
+      const child = spawn(
+        process.execPath,
+        [
+          ...(preload ? ['--require', preload] : []),
+          codex,
+          'send-worker',
+          '--app',
+          'codex',
+          '--input',
+          file,
+        ],
+        { env: env(e), cwd: REPO }
+      );
+      child.on('exit', resolve);
+    });
+  };
+  const sentLines = () =>
+    ingests().flatMap((q) => (q.body ? q.body.messages.map((m) => `${m.role}:${m.content}`) : []));
+  const sessionState = (sid) =>
+    JSON.parse(fs.readFileSync(path.join(stateDir, `codex-${sid}.json`), 'utf8'));
+  const quiet = { ...keyEnv, PIYAPI_HOOKS_CAPTURE_BATCH: '1000' }; // queue only; flush() sends
+
+  console.log(
+    'Test 18: Codex: only finished turns are queued; a blocked prompt never leaves; replays kept once'
+  );
+  {
+    clear();
+    const sid = crypto.randomUUID();
+    await cPrompt(sid, 'b1', 'BLOCKED plan for the merger'); // another hook blocks it: its turn never finishes
+    await Promise.all([
+      cPrompt(sid, 'a1', 'Allowed question'),
+      cPrompt(sid, 'a1', 'Allowed question'),
+    ]);
+    const stops = await Promise.all([
+      cStop(sid, 'a1', 'Allowed answer'),
+      cStop(sid, 'a1', 'Allowed answer'),
+    ]);
+    assert.ok(stops.every((x) => x.code === 0 && x.out === ''));
+    // Each finished turn is sent by default (no waiting for a second turn or SessionEnd).
+    assert.ok(await waitFor(() => ingests().length >= 1), 'the finished turn was not sent');
+    await new Promise((res) => setTimeout(res, 1500));
+    assert.deepStrictEqual(sentLines(), ['user:Allowed question', 'assistant:Allowed answer']);
+    clear();
+    await runHook(
+      ['capture-final', '--app', 'codex'],
+      codexIn(sid, '', { hook_event_name: 'SessionEnd' }),
+      keyEnv,
+      codex
+    );
+    await new Promise((res) => setTimeout(res, 2500));
+    assert.strictEqual(ingests().length, 0);
+    for (const f of fs.readdirSync(stateDir).filter((n) => n.startsWith(`codex-${sid}`))) {
+      assert.ok(
+        !fs.readFileSync(path.join(stateDir, f), 'utf8').includes('BLOCKED'),
+        `${f} kept the blocked prompt`
+      );
+    }
+    // A shared install's person label reaches the captured windows (as the MCP tools send it).
+    clear();
+    const s3 = crypto.randomUUID();
+    const eu = { ...keyEnv, PIYAPI_MCP_END_USER_ID: 'dev-ana' };
+    await cPrompt(s3, 't1', 'Labelled question', eu);
+    await cStop(s3, 't1', 'Labelled answer', eu);
+    assert.ok(await waitFor(() => ingests().length >= 1));
+    assert.strictEqual(ingests()[0].body.metadata.end_user_id, 'dev-ana');
+    // Steering: two prompts in one turn are both kept, in order, with the reply.
+    clear();
+    const s2 = crypto.randomUUID();
+    await cPrompt(s2, 't1', 'First instruction');
+    await cPrompt(s2, 't1', 'Correction: use pnpm');
+    await cStop(s2, 't1', 'Done with pnpm');
+    assert.ok(await waitFor(() => ingests().length >= 1));
+    assert.deepStrictEqual(sentLines(), [
+      'user:First instruction',
+      'user:Correction: use pnpm',
+      'assistant:Done with pnpm',
+    ]);
+  }
+  console.log('  [PASS]');
+
+  console.log(
+    'Test 19: a damaged or misspelt pause stays a pause; Claude plugin options do not switch Codex on'
+  );
+  {
+    clear();
+    const hooksJson = path.join(PIYAPI_HOME, 'hooks.json');
+    const before = fs.existsSync(hooksJson) ? fs.readFileSync(hooksJson, 'utf8') : null;
+    const cases = [
+      ['{"capture":false,"session_context":false', keyEnv], // final brace removed
+      ['[]', keyEnv],
+      ['{"capture":"flase","session_context":"flase"}', keyEnv],
+      ['{}', { ...keyEnv, PIYAPI_HOOKS_CAPTURE: 'flase', PIYAPI_HOOKS_SESSION_CONTEXT: 'flase' }],
+      [
+        '{}',
+        {
+          ...keyEnv,
+          PIYAPI_HOOKS_CAPTURE: 'false',
+          PIYAPI_HOOKS_SESSION_CONTEXT: 'false',
+          CLAUDE_PLUGIN_OPTION_CAPTURE: 'true',
+          CLAUDE_PLUGIN_OPTION_SESSION_CONTEXT: 'true',
+        },
+      ],
+    ];
+    for (const [text, e] of cases) {
+      fs.writeFileSync(hooksJson, text);
+      const sid = crypto.randomUUID();
+      const s = await runHook(
+        ['session-start', '--app', 'codex'],
+        codexIn(sid, '', { source: 'startup', hook_event_name: 'SessionStart' }),
+        e,
+        codex
+      );
+      assert.ok(!s.out.includes('hookSpecificOutput'), `startup recall ran under ${text}`);
+      // Settings that cannot be read are said to be (2.6.0); a misspelt value is just "off".
+      assert.strictEqual(/paused, because .* cannot be read/.test(s.out), !text.endsWith('}'));
+      await cPrompt(sid, 't1', 'Paused question', e);
+      await cStop(sid, 't1', 'Paused answer', e);
+      await flush(sid, e);
+      assert.strictEqual(requests.length, 0, `a request was made under ${text}`);
+      assert.ok(
+        !fs
+          .readdirSync(stateDir)
+          .some((n) => n.startsWith(`codex-${sid}.`) && /inbox|batch|stage/.test(n)),
+        `something was queued under ${text}`
+      );
+    }
+    // Work queued before a pause stays queued through a damaged settings file.
+    fs.writeFileSync(hooksJson, '{}');
+    const sid = crypto.randomUUID();
+    await cPrompt(sid, 't1', 'Queued before pause', quiet);
+    await cStop(sid, 't1', 'Reply before pause', quiet);
+    fs.writeFileSync(hooksJson, '{"capture":false}');
+    await flush(sid, quiet);
+    fs.writeFileSync(hooksJson, '{"capture":false');
+    await flush(sid, quiet);
+    assert.strictEqual(ingests().length, 0);
+    assert.ok(
+      fs.existsSync(path.join(stateDir, `codex-${sid}.inbox.jsonl`)),
+      'paused work was lost'
+    );
+    if (before === null) fs.rmSync(hooksJson);
+    else fs.writeFileSync(hooksJson, before);
+    await flush(sid, quiet);
+    assert.deepStrictEqual(sentLines(), [
+      'user:Queued before pause',
+      'assistant:Reply before pause',
+    ]);
+  }
+  console.log('  [PASS]');
+
+  console.log(
+    'Test 20: progress only from a matching receipt; refused work held; Retry-After kept; read errors keep the queue'
+  );
+  {
+    clear();
+    const sid = crypto.randomUUID();
+    await cPrompt(sid, 't1', 'Q1', quiet);
+    await cStop(sid, 't1', 'A1', quiet);
+    const batchFile = path.join(stateDir, `codex-${sid}.batch.jsonl`);
+    for (const reply of [
+      { status: 200, raw: 'not json' },
+      { status: 201, json: {} },
+      {
+        status: 201,
+        json: { success: true, conversation_id: '00000000-0000-4000-8000-000000000000' },
+      },
+      {
+        status: 207,
+        json: {
+          truncated: true,
+          next_message_index: 40,
+          next_message_offset: 40,
+          windows_failed: 0,
+        },
+      },
+      { status: 207, json: {} },
+      { status: 204, raw: '' },
+    ]) {
+      ingestOverride = () => reply;
+      clear();
+      await flush(sid, quiet);
+      assert.strictEqual(ingests().length, 1, JSON.stringify(reply));
+      assert.ok(fs.existsSync(batchFile), `batch lost after ${JSON.stringify(reply)}`);
+      assert.ok(
+        !(sessionState(sid).sent_by_ns || {})[EXPECTED_NS],
+        `progress counted after ${JSON.stringify(reply)}`
+      );
+    }
+    // The same two messages, unchanged, at offset 0, once the server answers properly.
+    ingestOverride = null;
+    clear();
+    await flush(sid, quiet);
+    assert.strictEqual(ingests().length, 1);
+    assert.strictEqual(ingests()[0].body.message_offset, 0);
+    assert.deepStrictEqual(sentLines(), ['user:Q1', 'assistant:A1']);
+    assert.ok(!fs.existsSync(batchFile));
+    // A resume offset that disagrees with the index stops the attempt; nothing is counted.
+    await cPrompt(sid, 't2', 'Q2', quiet);
+    await cStop(sid, 't2', 'A2', quiet);
+    ingestOverride = (b) => ({
+      status: 207,
+      json: {
+        truncated: true,
+        next_message_index: 1,
+        next_message_offset: 99,
+        windows_failed: 0,
+        conversation_id: b.conversation_id,
+      },
+    });
+    clear();
+    await flush(sid, quiet);
+    assert.strictEqual(ingests().length, 1);
+    ingestOverride = null;
+    clear();
+    await flush(sid, quiet);
+    assert.strictEqual(ingests()[0].body.message_offset, 2);
+    // A refused request is held, not dropped, and the next turn takes its offset.
+    await cPrompt(sid, 't3', 'Q3 refused', quiet);
+    await cStop(sid, 't3', 'A3 refused', quiet);
+    ingestOverride = () => ({ status: 422, json: { error: 'VALIDATION_ERROR' } });
+    clear();
+    await flush(sid, quiet);
+    ingestOverride = null;
+    const held = fs
+      .readFileSync(path.join(stateDir, `codex-${sid}.held.jsonl`), 'utf8')
+      .trim()
+      .split('\n');
+    assert.strictEqual(held.length, 2);
+    assert.match(JSON.parse(held[0]).held, /refused by the server \(422\)/);
+    await cPrompt(sid, 't4', 'Q4', quiet);
+    await cStop(sid, 't4', 'A4', quiet);
+    clear();
+    await flush(sid, quiet);
+    assert.strictEqual(ingests()[0].body.message_offset, 4);
+    assert.deepStrictEqual(sentLines(), ['user:Q4', 'assistant:A4']);
+    // Retry-After is kept across processes: no request before it.
+    await cPrompt(sid, 't5', 'Q5', quiet);
+    await cStop(sid, 't5', 'A5', quiet);
+    ingestOverride = () => ({
+      status: 503,
+      json: { error: 'UNAVAILABLE' },
+      headers: { 'Retry-After': '600' }, // over the 2 minutes a worker waits out
+    });
+    clear();
+    await flush(sid, quiet);
+    await flush(sid, quiet);
+    assert.strictEqual(ingests().length, 1, 'retried before Retry-After');
+    assert.ok(sessionState(sid).retry_at > Date.now() + 500_000);
+    ingestOverride = null;
+    const st = sessionState(sid);
+    st.retry_at = Date.now() - 1;
+    fs.writeFileSync(path.join(stateDir, `codex-${sid}.json`), JSON.stringify(st));
+    // A queue that cannot be read is kept, not emptied.
+    const preload = path.join(TMP, 'eio.cjs');
+    fs.writeFileSync(
+      preload,
+      `const fs=require('fs');const r=fs.readFileSync;fs.readFileSync=function(f,...a){if(String(f).endsWith('.batch.jsonl')){const e=new Error('EIO');e.code='EIO';throw e}return r.call(fs,f,...a)}`
+    );
+    clear();
+    await flush(sid, quiet, preload);
+    assert.strictEqual(ingests().length, 0);
+    assert.ok(fs.existsSync(batchFile), 'an unreadable batch was removed');
+    await flush(sid, quiet);
+    assert.deepStrictEqual(sentLines(), ['user:Q5', 'assistant:A5']);
+    assert.strictEqual(ingests()[0].body.message_offset, 6);
+  }
+  console.log('  [PASS]');
+
+  console.log(
+    'Test 21: requests fit the 512 KB body limit in any script; queue lines bound elsewhere are held'
+  );
+  {
+    const sid = crypto.randomUUID();
+    const bound = (i, extra = {}) =>
+      JSON.stringify({
+        role: i % 2 ? 'assistant' : 'user',
+        content: `${String(i).padStart(4, '0')}${'文'.repeat(5996)}`,
+        timestamp: '2026-01-01T00:00:00.000Z',
+        turn: `t${i >> 1}`,
+        id: `id${i}`,
+        ns: EXPECTED_NS,
+        base_url: BASE,
+        key_id: keyId('test-key-123'),
+        ...extra,
+      });
+    fs.writeFileSync(
+      path.join(stateDir, `codex-${sid}.inbox.jsonl`),
+      Array.from({ length: 102 }, (_, i) => bound(i)).join('\n') + '\n'
+    );
+    clear();
+    await flush(sid, quiet);
+    assert.ok(
+      ingests().every((q) => q.body),
+      'a request went over the body limit'
+    );
+    const got = ingests().flatMap((q) => q.body.messages.map((m) => m.content.slice(0, 4)));
+    assert.deepStrictEqual(
+      got,
+      Array.from({ length: 102 }, (_, i) => String(i).padStart(4, '0'))
+    );
+    let expectOffset = 0;
+    for (const q of ingests()) {
+      assert.strictEqual(q.body.message_offset, expectOffset);
+      expectOffset += q.body.messages.length;
+    }
+    // Captured for another key (a second project's install changed the credentials): held, never sent here.
+    const s2 = crypto.randomUUID();
+    fs.writeFileSync(
+      path.join(stateDir, `codex-${s2}.inbox.jsonl`),
+      `${bound(0, { key_id: keyId('another-project-key'), content: 'for project A' })}\n${bound(1, { base_url: 'https://other.invalid', content: 'also A' })}\n`
+    );
+    clear();
+    await flush(s2, quiet);
+    assert.strictEqual(ingests().length, 0);
+    assert.strictEqual(
+      fs
+        .readFileSync(path.join(stateDir, `codex-${s2}.held.jsonl`), 'utf8')
+        .trim()
+        .split('\n').length,
+      2
+    );
+    // Status reports the held messages.
+    const { lastCapture } = require('../dist/hooks.js');
+    const lc = lastCapture('codex', PIYAPI_HOME);
+    assert.ok(lc.held >= 4, JSON.stringify(lc));
+  }
+  console.log('  [PASS]');
+
+  console.log(
+    'Test 22: a key is used only with its own API URL; a project install keeps its own credentials'
+  );
+  {
+    const saved = { ...process.env };
+    const h = fs.mkdtempSync(path.join(TMP, 'creds-'));
+    try {
+      for (const k of Object.keys(process.env)) {
+        if (/^(PIYAPI_|CLAUDE_PLUGIN_OPTION_)/.test(k)) delete process.env[k];
+      }
+      process.env.PIYAPI_HOME = h;
+      fs.writeFileSync(
+        path.join(h, 'credentials.json'),
+        JSON.stringify({ api_key: 'key-B', base_url: 'https://b.invalid' })
+      );
+      process.env.PIYAPI_API_KEY = 'key-A';
+      let c = hooks.credentials();
+      assert.strictEqual(c.apiKey, 'key-A');
+      assert.strictEqual(c.baseUrl, 'https://api.piyapi.cloud', "key A was paired with B's URL");
+      fs.writeFileSync(
+        path.join(h, 'credentials.json'),
+        JSON.stringify({ api_key: 'key-A', base_url: 'https://a.invalid' })
+      );
+      assert.strictEqual(hooks.credentials().baseUrl, 'https://a.invalid');
+      process.env.PIYAPI_BASE_URL = 'https://env.invalid';
+      assert.strictEqual(hooks.credentials().baseUrl, 'https://env.invalid');
+      delete process.env.PIYAPI_API_KEY;
+      delete process.env.PIYAPI_BASE_URL;
+      c = hooks.credentials();
+      assert.strictEqual(c.apiKey, 'key-A');
+      assert.strictEqual(c.baseUrl, 'https://a.invalid');
+    } finally {
+      for (const k of Object.keys(process.env)) delete process.env[k];
+      Object.assign(process.env, saved);
+    }
+    // --scope project writes ~/.piyapi/profiles/<id>.json and leaves the user-wide file alone.
+    const { runInstall } = require('../dist/install.js');
+    const home2 = fs.mkdtempSync(path.join(TMP, 'home2-'));
+    const projB = path.join(TMP, 'project-b');
+    fs.mkdirSync(projB, { recursive: true });
+    execFileSync('git', ['init', '-q', projB]);
+    fs.mkdirSync(path.join(home2, '.piyapi'), { recursive: true });
+    fs.writeFileSync(
+      path.join(home2, '.piyapi', 'credentials.json'),
+      JSON.stringify({ api_key: 'sk_live_projectA0123456789' })
+    );
+    const code = await runInstall(
+      ['codex', '--scope', 'project', '--yes'],
+      { PIYAPI_API_KEY: 'sk_live_projectB0123456789', PIYAPI_BASE_URL: 'https://b.invalid' },
+      { home: home2, cwd: projB, log: () => {}, isTTY: false }
+    );
+    assert.strictEqual(code, 0);
+    assert.strictEqual(
+      JSON.parse(fs.readFileSync(path.join(home2, '.piyapi', 'credentials.json'), 'utf8')).api_key,
+      'sk_live_projectA0123456789'
+    );
+    const profiles = fs.readdirSync(path.join(home2, '.piyapi', 'profiles'));
+    assert.strictEqual(profiles.length, 1);
+    const prof = JSON.parse(
+      fs.readFileSync(path.join(home2, '.piyapi', 'profiles', profiles[0]), 'utf8')
+    );
+    assert.strictEqual(prof.api_key, 'sk_live_projectB0123456789');
+    // The hook in project B finds B's profile; elsewhere it uses the user-wide key.
+    const probe = (cwd) =>
+      execFileSync(
+        process.execPath,
+        [
+          '-e',
+          `const h=require(${JSON.stringify(codex)});console.log(JSON.stringify(h.credentialsFor(${JSON.stringify(cwd)})))`,
+        ],
+        {
+          env: { PATH: process.env.PATH, HOME: home2, PIYAPI_HOME: path.join(home2, '.piyapi') },
+          encoding: 'utf8',
+        }
+      );
+    assert.strictEqual(JSON.parse(probe(projB)).apiKey, 'sk_live_projectB0123456789');
+    assert.strictEqual(JSON.parse(probe(REPO)).apiKey, 'sk_live_projectA0123456789');
+  }
+  console.log('  [PASS]');
+
+  console.log(
+    'Test 23: cuts never split a character; Codex context fits its byte cap; recall uses only good answers'
+  );
+  {
+    const s = `${'a'.repeat(399)}🙂 tail`;
+    assert.strictEqual(hooks.safeCut(s, 400), 399);
+    assert.ok(!/[\uD800-\uDFFF]$/.test(hooks.clip(s, 400).split('…')[0]));
+    const zwj = `${'a'.repeat(10)}👩‍💻 x`;
+    const cut = hooks.safeCut(zwj, 12);
+    assert.strictEqual(cut, 10, 'cut inside an emoji sequence');
+    const lim = hooks.injectLimit('codex');
+    const cjk = Array.from({ length: 400 }, (_, i) => `- 決定 ${i}: ありがとうございます`).join(
+      '\n'
+    );
+    const framed = hooks.framedWithin('t', cjk, lim.chars, lim.bytes);
+    assert.ok(
+      Buffer.byteLength(framed, 'utf8') <= lim.bytes,
+      `${Buffer.byteLength(framed, 'utf8')} bytes`
+    );
+    assert.ok(framed.endsWith('=== end of PiyAPI notes ==='));
+    assert.ok(!/[\uD800-\uDFFF]/u.test(framed));
+    // Receipts.
+    const ctx = { conversationId: 'c' };
+    assert.strictEqual(
+      hooks.readReceipt({ status: 201, json: { success: true }, own: true }, ctx, 0, 2).kind,
+      'complete'
+    );
+    // Without the request id, the answer must at least name the conversation: any server can say "success".
+    assert.strictEqual(
+      hooks.readReceipt({ status: 201, json: { success: true } }, ctx, 0, 2).kind,
+      'unknown'
+    );
+    assert.strictEqual(
+      hooks.readReceipt({ status: 201, json: { success: true, conversation_id: 'c' } }, ctx, 0, 2)
+        .kind,
+      'complete'
+    );
+    assert.strictEqual(hooks.readReceipt({ status: 201, json: {} }, ctx, 0, 2).kind, 'unknown');
+    assert.strictEqual(hooks.readReceipt({ status: 200, json: null }, ctx, 0, 2).kind, 'unknown');
+    assert.strictEqual(
+      hooks.readReceipt(
+        {
+          status: 207,
+          json: { truncated: true, next_message_index: 3, next_message_offset: 3 },
+          own: true,
+        },
+        ctx,
+        0,
+        8
+      ).kind,
+      'partial'
+    );
+    assert.strictEqual(
+      hooks.readReceipt(
+        { status: 207, json: { truncated: true, next_message_index: 3, next_message_offset: 8 } },
+        ctx,
+        0,
+        8
+      ).kind,
+      'unknown'
+    );
+    // A refusal counts when PiyAPI wrote it: the id of the request came back, in the header or the body. Another API's
+    // error can use the same words (22 Dec 2026).
+    for (const [r, kind] of [
+      [{ status: 400, json: {}, own: true }, 'refused'],
+      [{ status: 422, json: { error: 'VALIDATION_ERROR' }, own: true }, 'refused'],
+      [{ status: 422, json: { error: 'VALIDATION_ERROR' } }, 'foreign'],
+      [{ status: 405, json: { error: 'Method Not Allowed' } }, 'foreign'],
+      [{ status: 400, json: {} }, 'foreign'],
+      [{ status: 405, json: null }, 'foreign'],
+      [{ status: 403, json: null }, 'foreign'],
+      [{ status: 401, json: { error: 'AUTHENTICATION_ERROR' }, own: true }, 'retry'],
+      [{ status: 401, json: { error: 'AUTHENTICATION_ERROR' } }, 'foreign'],
+      [{ status: 403, json: { error: 'INSUFFICIENT_SCOPE' } }, 'foreign'],
+      [{ status: 413, json: null }, 'too_large'],
+      [{ status: 307, json: null }, 'unknown'],
+      [{ status: 502, json: null }, 'retry'],
+    ]) {
+      assert.strictEqual(hooks.readReceipt(r, ctx, 0, 2).kind, kind, JSON.stringify(r));
+    }
+    assert.strictEqual(
+      hooks.readReceipt(
+        { status: 201, json: { success: true, stored_through_offset: 9 }, own: true },
+        ctx,
+        0,
+        2
+      ).kind,
+      'unknown'
+    );
+    assert.strictEqual(
+      hooks.readReceipt(
+        { status: 201, json: { success: true, stored_through_offset: 2 }, own: true },
+        ctx,
+        0,
+        2
+      ).kind,
+      'complete'
+    );
+    assert.strictEqual(
+      hooks.readReceipt(
+        { status: 403, json: { error: 'INSUFFICIENT_SCOPE' }, own: true },
+        ctx,
+        0,
+        2
+      ).kind,
+      'no_write'
+    );
+    assert.strictEqual(hooks.readReceipt({ status: 408, json: {} }, ctx, 0, 2).kind, 'retry');
+    // Prompt recall in Codex: its smaller room, and no Claude token count.
+    clear();
+    const r2 = await cPrompt(crypto.randomUUID(), 't1', 'Should emit run always?', {
+      ...keyEnv,
+      PIYAPI_HOOKS_PROMPT_RECALL: 'true',
+    });
+    assert.ok(JSON.parse(r2.out).hookSpecificOutput.additionalContext.includes(DEPLOY_NOTE));
+    const asked = requests.find(isRecall).body;
+    assert.ok(asked.maxContextTokens > 1500 && asked.maxContextTokens < 1900 && !asked.tokenizer);
+  }
+  console.log('  [PASS]');
+
+  console.log(
+    'Test 24: a crash at any step of a send leaves every message sent once, at its own offset'
+  );
+  {
+    for (const step of ['sealed', 'acknowledged', 'progress', 'sent', 'unlinked']) {
+      clear();
+      const sid = crypto.randomUUID();
+      for (const t of ['t1', 't2']) {
+        await cPrompt(sid, t, `Q-${step}-${t}`, quiet);
+        await cStop(sid, t, `A-${step}-${t}`, quiet);
+      }
+      await flush(sid, { ...quiet, PIYAPI_HOOKS_TEST_CRASH_AT: step });
+      await flush(sid, quiet);
+      await cPrompt(sid, 't3', `Q-${step}-t3`, quiet);
+      await cStop(sid, 't3', `A-${step}-t3`, quiet);
+      await flush(sid, quiet);
+      // Resends at the same offset are fine (the server answers stored windows as existing); a message at two
+      // offsets, or a gap, is not.
+      const at = new Map();
+      for (const q of ingests()) {
+        q.body.messages.forEach((m, i) => {
+          const off = q.body.message_offset + i;
+          const seen = at.get(m.content);
+          assert.ok(
+            seen === undefined || seen === off,
+            `${step}: ${m.content} at ${seen} and ${off}`
+          );
+          at.set(m.content, off);
+        });
+      }
+      const expected = ['t1', 't2', 't3'].flatMap((t) => [`Q-${step}-${t}`, `A-${step}-${t}`]);
+      assert.deepStrictEqual(
+        [...at.entries()].sort((a, b) => a[1] - b[1]).map(([c]) => c),
+        expected,
+        `${step}: ${JSON.stringify([...at.entries()])}`
+      );
+      assert.deepStrictEqual(
+        [...at.values()].sort((a, b) => a - b),
+        [0, 1, 2, 3, 4, 5],
+        `${step}: offsets`
+      );
+    }
+  }
+  console.log('  [PASS]');
+
+  console.log(
+    'Test 25: a read-only key recalls but never captures; a scope refusal holds the turn and stops capture'
+  );
+  {
+    const roHome = fs.mkdtempSync(path.join(TMP, 'ro-'));
+    const roEnv = {
+      CLAUDE_PLUGIN_OPTION_API_KEY: '',
+      CLAUDE_PLUGIN_OPTION_BASE_URL: '',
+      PIYAPI_API_KEY: '',
+      PIYAPI_BASE_URL: '',
+      PIYAPI_HOME: roHome,
+    };
+    fs.writeFileSync(
+      path.join(roHome, 'credentials.json'),
+      JSON.stringify({ api_key: 'ro-key', base_url: BASE, read_only: true })
+    );
+    clear();
+    const sid = crypto.randomUUID();
+    const s = await runHook(
+      ['session-start', '--app', 'codex'],
+      codexIn(sid, '', { source: 'startup', hook_event_name: 'SessionStart' }),
+      roEnv,
+      codex
+    );
+    assert.ok(JSON.parse(s.out).hookSpecificOutput.additionalContext.includes('pnpm'), 'no recall');
+    await cPrompt(sid, 't1', 'RO question', roEnv);
+    await cStop(sid, 't1', 'RO answer', roEnv);
+    await new Promise((res) => setTimeout(res, 1500));
+    assert.strictEqual(ingests().length, 0);
+    assert.ok(!fs.existsSync(path.join(roHome, 'state', `codex-${sid}.inbox.jsonl`)));
+    // A key the server refuses for scope (an install before 2.6 did not mark it): held, and capture stops.
+    fs.writeFileSync(
+      path.join(roHome, 'credentials.json'),
+      JSON.stringify({ api_key: 'ro-key-2', base_url: BASE })
+    );
+    ingestOverride = () => ({ status: 403, json: { error: 'INSUFFICIENT_SCOPE' } });
+    const s2 = crypto.randomUUID();
+    await cPrompt(s2, 't1', 'Q', { ...roEnv, PIYAPI_HOOKS_CAPTURE_BATCH: '1000' });
+    await cStop(s2, 't1', 'A', { ...roEnv, PIYAPI_HOOKS_CAPTURE_BATCH: '1000' });
+    await flush(s2, roEnv);
+    ingestOverride = null;
+    const held = fs
+      .readFileSync(path.join(roHome, 'state', `codex-${s2}.held.jsonl`), 'utf8')
+      .trim()
+      .split('\n');
+    assert.strictEqual(held.length, 2);
+    assert.match(JSON.parse(held[0]).held, /cannot write/);
+    clear();
+    await cPrompt(s2, 't2', 'Q2', roEnv);
+    await cStop(s2, 't2', 'A2', roEnv);
+    await new Promise((res) => setTimeout(res, 1500));
+    assert.strictEqual(ingests().length, 0, 'captured again with a refused key');
+    const { lastCapture } = require('../dist/hooks.js');
+    assert.ok(lastCapture('codex', roHome).read_only_keys >= 1);
+    // The installer marks a --read-only key.
+    const { runInstall } = require('../dist/install.js');
+    const h3 = fs.mkdtempSync(path.join(TMP, 'home3-'));
+    const code = await runInstall(
+      ['codex', '--yes', '--read-only'],
+      { PIYAPI_API_KEY: 'sk_live_readonly0123456789' },
+      { home: h3, cwd: REPO, log: () => {}, isTTY: false }
+    );
+    assert.strictEqual(code, 0);
+    assert.strictEqual(
+      JSON.parse(fs.readFileSync(path.join(h3, '.piyapi', 'credentials.json'), 'utf8')).read_only,
+      true
+    );
+  }
+  console.log('  [PASS]');
+
+  console.log(
+    'Test 26: prompt recall stays off beside another prompt hook unless asked; status names it and duplicates'
+  );
+  {
+    const h4 = fs.mkdtempSync(path.join(TMP, 'home4-'));
+    const codexDir = path.join(h4, '.codex');
+    fs.mkdirSync(codexDir, { recursive: true });
+    const ours = {
+      type: 'command',
+      command: `node ${path.join(codexDir, 'piyapi', 'piyapi-hook.cjs')} prompt --app codex`,
+    };
+    fs.writeFileSync(
+      path.join(codexDir, 'hooks.json'),
+      JSON.stringify({
+        hooks: {
+          UserPromptSubmit: [
+            { hooks: [ours, { type: 'command', command: 'node block-secrets.cjs' }] },
+          ],
+          SessionStart: [{ hooks: [ours] }, { hooks: [ours] }],
+        },
+      })
+    );
+    const e4 = { ...keyEnv, HOME: h4, PIYAPI_HOOKS_PROMPT_RECALL: 'true' };
+    clear();
+    let r4 = await cPrompt(crypto.randomUUID(), 't1', 'What is the deploy script?', e4);
+    assert.strictEqual(r4.out, '');
+    assert.ok(!requests.some(isRecall), 'searched beside a blocker');
+    r4 = await cPrompt(crypto.randomUUID(), 't1', 'What is the deploy script?', {
+      ...e4,
+      PIYAPI_HOOKS_PROMPT_RECALL_WITH_OTHER_HOOKS: 'true',
+    });
+    assert.ok(JSON.parse(r4.out).hookSpecificOutput.additionalContext.includes('deploy.sh'));
+    // Claude Code runs prompt hooks at the same time too: a UserPromptSubmit hook in its settings keeps recall off.
+    fs.mkdirSync(path.join(h4, '.claude'), { recursive: true });
+    fs.writeFileSync(
+      path.join(h4, '.claude', 'settings.json'),
+      JSON.stringify({
+        hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node guard.js' }] }] },
+      })
+    );
+    clear();
+    const cc = await runHook(
+      ['prompt'],
+      { session_id: crypto.randomUUID(), cwd: REPO, prompt: 'What is the deploy script?' },
+      { HOME: h4, CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: 'true' }
+    );
+    assert.strictEqual(cc.out, '');
+    assert.ok(!requests.some(isRecall), 'Claude Code searched beside a blocker');
+    const { hooksStatus } = require('../dist/hooks.js');
+    const rep = hooksStatus({ home: h4, cwd: REPO, env: {}, claudePlugins: () => [] }).find(
+      (x) => x.app === 'codex' && x.scope === 'user'
+    );
+    assert.strictEqual(rep.other_prompt_hooks, 1);
+    assert.deepStrictEqual(rep.duplicate_events, ['SessionStart']);
+  }
+  console.log('  [PASS]');
+
+  console.log(
+    'Test 27: hooks queue lists counts only; --release resends held lines; --discard deletes; 30-day expiry'
+  );
+  {
+    const { runHooks } = require('../dist/hooks.js');
+    const sid = crypto.randomUUID();
+    const held = (i, extra = {}) =>
+      JSON.stringify({
+        role: i % 2 ? 'assistant' : 'user',
+        content: `HELD-TEXT-${i}`,
+        timestamp: '2026-01-01T00:00:00.000Z',
+        turn: 't',
+        id: `h${i}`,
+        ns: EXPECTED_NS,
+        base_url: 'https://other.invalid',
+        key_id: keyId('other'),
+        held: 'captured for another API URL or key',
+        held_at: new Date().toISOString(),
+        ...extra,
+      });
+    fs.writeFileSync(path.join(stateDir, `codex-${sid}.held.jsonl`), `${held(0)}\n${held(1)}\n`);
+    const out = [];
+    const q = (argv) =>
+      runHooks(
+        ['queue', ...argv],
+        { PIYAPI_API_KEY: 'test-key-123', PIYAPI_BASE_URL: BASE },
+        { home: HOME, cwd: REPO, log: (l) => out.push(l) }
+      );
+    assert.strictEqual(await q(['--app', 'codex']), 0);
+    const listed = out.join('\n');
+    assert.match(
+      listed,
+      new RegExp(`${sid}: 0 waiting, 2 held \\(2 captured for another API URL or key\\)`)
+    );
+    assert.ok(!listed.includes('HELD-TEXT'), 'queue printed message text');
+    assert.strictEqual(await q(['--release', sid]), 1); // no --yes: says what it would do
+    assert.ok(fs.existsSync(path.join(stateDir, `codex-${sid}.held.jsonl`)));
+    assert.strictEqual(await q(['--release', sid, '--yes']), 0);
+    clear();
+    await flush(sid, quiet);
+    assert.deepStrictEqual(sentLines(), ['user:HELD-TEXT-0', 'assistant:HELD-TEXT-1']);
+    // Discard.
+    fs.writeFileSync(path.join(stateDir, `codex-${sid}.held.jsonl`), `${held(2)}\n`);
+    assert.strictEqual(await q(['--discard', sid, '--yes']), 0);
+    assert.ok(!fs.existsSync(path.join(stateDir, `codex-${sid}.held.jsonl`)));
+    // Held lines older than 30 days go (the worker a session start launches removes them); newer ones stay.
+    const old = new Date(Date.now() - 31 * 86_400_000).toISOString();
+    fs.writeFileSync(
+      path.join(stateDir, `codex-${sid}.held.jsonl`),
+      `${held(3, { held_at: old })}\n${held(4)}\n`
+    );
+    await runHook(
+      ['session-start', '--app', 'codex'],
+      codexIn(crypto.randomUUID(), '', { source: 'startup', hook_event_name: 'SessionStart' }),
+      keyEnv,
+      codex
+    );
+    const heldNow = () =>
+      fs
+        .readFileSync(path.join(stateDir, `codex-${sid}.held.jsonl`), 'utf8')
+        .trim()
+        .split('\n');
+    assert.ok(await waitFor(() => heldNow().length === 1), 'old held lines were not expired');
+    const left = heldNow();
+    assert.strictEqual(JSON.parse(left[0]).id, 'h4');
+  }
+  console.log('  [PASS]');
+
+  console.log(
+    'Test 28: repository IDs: compatible by default, collisions detected, "strict" separates and still reads the old ID'
+  );
+  {
+    const h5 = fs.mkdtempSync(path.join(TMP, 'home5-'));
+    const mk = (name, url) => {
+      const d = path.join(TMP, name);
+      fs.mkdirSync(d, { recursive: true });
+      execFileSync('git', ['init', '-q', d]);
+      execFileSync('git', ['-C', d, 'remote', 'add', 'origin', url]);
+      return d;
+    };
+    const a = mk('port-a', 'ssh://git@example.org:2222/team/project.git');
+    const b = mk('port-b', 'ssh://git@example.org:3333/team/project.git');
+    const ns = (dir, extra = {}) =>
+      JSON.parse(
+        execFileSync(
+          process.execPath,
+          [
+            '-e',
+            `const h=require(${JSON.stringify(codex)});console.log(JSON.stringify(h.repoNamespace(${JSON.stringify(dir)})))`,
+          ],
+          {
+            env: {
+              PATH: process.env.PATH,
+              HOME: h5,
+              PIYAPI_HOME: path.join(h5, '.piyapi'),
+              ...extra,
+            },
+            encoding: 'utf8',
+          }
+        )
+      );
+    const na = ns(a);
+    assert.strictEqual(
+      na.namespace,
+      ns(b).namespace,
+      'the default ID changed for existing repositories'
+    );
+    assert.ok(!na.legacy);
+    const { lastCapture } = require('../dist/hooks.js');
+    assert.strictEqual(lastCapture('codex', path.join(h5, '.piyapi')).namespace_collisions, 1);
+    const strict = { PIYAPI_HOOKS_NAMESPACE_IDENTITY: 'strict' };
+    const sa = ns(a, strict);
+    const sb = ns(b, strict);
+    assert.notStrictEqual(sa.namespace, sb.namespace);
+    assert.strictEqual(sa.legacy, na.namespace);
+    // github.com remotes keep their ID even under strict.
+    assert.strictEqual(ns(REPO, strict).namespace, EXPECTED_NS);
+    // Startup under strict reads both namespaces and labels the old notes.
+    clear();
+    const r5 = await runHook(
+      ['session-start', '--app', 'codex'],
+      { session_id: crypto.randomUUID(), cwd: a, source: 'startup' },
+      { ...keyEnv, ...strict },
+      codex
+    );
+    const asked = requests
+      .filter((q) => q.url === '/api/v1/ask')
+      .map((q) => q.body.namespace)
+      .sort();
+    assert.deepStrictEqual(asked, [sa.namespace, na.namespace].sort());
+    const ctx5 = JSON.parse(r5.out).hookSpecificOutput.additionalContext;
+    assert.ok(ctx5.includes(`Saved before 2.6 (namespace ${na.namespace})`), ctx5);
+  }
+  console.log('  [PASS]');
+
+  console.log(
+    "Test 29: a startup block over Codex's byte cap is asked for again smaller, so no note is cut"
+  );
+  {
+    // One whole note per 20 tokens, 60 CJK characters (180 bytes) each: the first budget overruns 9,000 bytes.
+    askBlockFor = (body) =>
+      Array.from(
+        { length: Math.floor(body.maxContextTokens / 20) },
+        (_, i) => `- 決定 ${i}: ${'構成管理の方針を守る'.repeat(6)}`
+      ).join('\n');
+    clear();
+    const r = await runHook(
+      ['session-start', '--app', 'codex'],
+      { session_id: crypto.randomUUID(), cwd: REPO, source: 'startup' },
+      { ...keyEnv },
+      codex
+    );
+    askBlockFor = null;
+    const asks = requests
+      .filter((q) => q.url === '/api/v1/ask')
+      .map((q) => q.body.maxContextTokens);
+    assert.strictEqual(asks.length, 2, `asked ${asks.length} times`);
+    assert.ok(asks[1] < asks[0]);
+    const text = JSON.parse(r.out).hookSpecificOutput.additionalContext;
+    assert.ok(Buffer.byteLength(text, 'utf8') <= 9000, `${Buffer.byteLength(text, 'utf8')} bytes`);
+    assert.ok(!text.includes('more characters not shown'), 'a note was cut');
+    assert.ok(text.endsWith('=== end of PiyAPI notes ==='));
+  }
+  console.log('  [PASS]');
+
+  console.log(
+    'Test 30: review fixes: lock ownership, a batch replaced mid-send, failed windows in a truncated answer, drain without state, repeated prompts without turn ids, read-only expiry, 2.5.0 upgrade, flags'
+  );
+  {
+    // A lock another process took over is not removed by the process that had it.
+    const lockKey = `test-${crypto.randomUUID()}`;
+    const lockFile = path.join(stateDir, `${lockKey}.lock`);
+    process.env.PIYAPI_HOME = PIYAPI_HOME;
+    fs.writeFileSync(lockFile, '999999'); // a dead process
+    const got = await hooks._test.withLock(lockKey, 1000, () => {
+      fs.writeFileSync(lockFile, String(process.ppid)); // someone else's now
+      return 'ran';
+    });
+    assert.strictEqual(got, 'ran');
+    assert.strictEqual(
+      fs.readFileSync(lockFile, 'utf8'),
+      String(process.ppid),
+      "another process's lock was removed"
+    );
+    fs.rmSync(lockFile);
+
+    // A batch whose file was replaced while it was sent (another sender sealed a newer one) is kept and sent next.
+    const sid = crypto.randomUUID();
+    const batchFile = path.join(stateDir, `codex-${sid}.batch.jsonl`);
+    await cPrompt(sid, 't1', 'Old Q', quiet);
+    await cStop(sid, 't1', 'Old A', quiet);
+    let swapped = false;
+    ingestOverride = (b) => {
+      if (!swapped) {
+        swapped = true;
+        const first = JSON.parse(fs.readFileSync(batchFile, 'utf8').split('\n')[0]);
+        fs.writeFileSync(
+          batchFile,
+          `${JSON.stringify({ ...first, content: 'Newer Q', id: 'newer' })}\n`
+        );
+      }
+      return { status: 201, json: { success: true, conversation_id: b.conversation_id } };
+    };
+    clear();
+    await flush(sid, quiet);
+    ingestOverride = null;
+    assert.ok(fs.existsSync(batchFile), 'a newer batch was deleted unsent');
+    clear();
+    await flush(sid, quiet);
+    assert.deepStrictEqual(sentLines(), ['user:Newer Q']);
+
+    // 207 truncated with failed windows: resent whole, not counted as partial progress.
+    assert.strictEqual(
+      hooks.readReceipt(
+        {
+          status: 207,
+          json: {
+            truncated: true,
+            next_message_index: 60,
+            next_message_offset: 60,
+            windows_failed: 3,
+          },
+          own: true,
+        },
+        { conversationId: 'c' },
+        0,
+        100
+      ).kind,
+      'windows_failed'
+    );
+
+    // A session that queued a reply and ended before any send (no state file) is sent by the next session's drain.
+    const s3 = crypto.randomUUID();
+    await cStop(s3, 't1', 'Orphan reply', quiet);
+    assert.ok(!fs.existsSync(path.join(stateDir, `codex-${s3}.json`)));
+    clear();
+    await runHook(
+      ['session-start', '--app', 'codex'],
+      codexIn(crypto.randomUUID(), '', { source: 'startup', hook_event_name: 'SessionStart' }),
+      keyEnv,
+      codex
+    );
+    assert.ok(
+      await waitFor(() => sentLines().includes('assistant:Orphan reply')),
+      'the drain skipped it'
+    );
+
+    // Without turn ids, the same prompt in two turns is two messages.
+    const s4 = crypto.randomUUID();
+    const noTurn = (cmd, text) =>
+      runHook(
+        [cmd, '--app', 'codex'],
+        {
+          session_id: s4,
+          cwd: REPO,
+          ...(cmd === 'prompt' ? { prompt: text } : { last_assistant_message: text }),
+        },
+        quiet,
+        codex
+      );
+    await noTurn('prompt', 'yes');
+    await noTurn('response', 'reply one');
+    await noTurn('prompt', 'yes');
+    await noTurn('response', 'reply two');
+    clear();
+    await flush(s4, quiet);
+    assert.deepStrictEqual(sentLines(), [
+      'user:yes',
+      'assistant:reply one',
+      'user:yes',
+      'assistant:reply two',
+    ]);
+
+    // A read-only mark older than a day is tried again; a confirmed write clears a fresh one.
+    const mark = path.join(stateDir, `readonly-${keyId('test-key-123')}`);
+    fs.writeFileSync(mark, 'x');
+    const old = new Date(Date.now() - 2 * 86_400_000);
+    fs.utimesSync(mark, old, old);
+    const s5 = crypto.randomUUID();
+    await cPrompt(s5, 't1', 'After a day', quiet);
+    await cStop(s5, 't1', 'Captured again', quiet);
+    assert.ok(
+      fs.existsSync(path.join(stateDir, `codex-${s5}.inbox.jsonl`)),
+      'an old mark still blocked capture'
+    );
+    fs.writeFileSync(mark, 'x');
+    clear();
+    await flush(s5, quiet);
+    assert.deepStrictEqual(sentLines(), ['user:After a day', 'assistant:Captured again']);
+    assert.ok(!fs.existsSync(mark), 'a confirmed write left the read-only mark');
+
+    // 2.5.0 upgrade: lines 2.5.0 had already sent (state.consumed) are not held or resent; the rest are held.
+    const s6 = crypto.randomUUID();
+    fs.writeFileSync(
+      path.join(stateDir, `codex-${s6}.json`),
+      JSON.stringify({
+        v: 1,
+        app: 'codex',
+        session_id: s6,
+        sent: 2,
+        consumed: 2,
+        namespace: EXPECTED_NS,
+      })
+    );
+    fs.writeFileSync(
+      path.join(stateDir, `codex-${s6}.inbox.jsonl`),
+      ['sent 1', 'sent 2', 'unsent 3', 'unsent 4']
+        .map((c, i) =>
+          JSON.stringify({
+            role: i % 2 ? 'assistant' : 'user',
+            content: c,
+            timestamp: '2026-12-01T00:00:00Z',
+          })
+        )
+        .join('\n') + '\n'
+    );
+    clear();
+    await flush(s6, quiet);
+    assert.strictEqual(ingests().length, 0);
+    const held6 = fs
+      .readFileSync(path.join(stateDir, `codex-${s6}.held.jsonl`), 'utf8')
+      .trim()
+      .split('\n');
+    assert.deepStrictEqual(
+      held6.map((l) => JSON.parse(l).content),
+      ['unsent 3', 'unsent 4']
+    );
+
+    // A flag is never split, whatever the window around the cut.
+    const flags = '🇺🇸'.repeat(40);
+    assert.strictEqual(hooks.safeCut(flags, 74) % 4, 0);
+  }
+  console.log('  [PASS]');
+
+  console.log(
+    'Test 31: <private> spans and #nosave turns never reach memory or search (Codex and Claude Code)'
+  );
+  {
+    const sid = crypto.randomUUID();
+    await cPrompt(
+      sid,
+      't1',
+      'Use the staging DB <private>password is hunter2</private> for tests',
+      quiet
+    );
+    await cStop(sid, 't1', 'Done, using staging.', quiet);
+    await cPrompt(sid, 't2', '#nosave my bank PIN is 4321', quiet);
+    await cPrompt(sid, 't2', 'and the card ends 9876', quiet); // steering inside a #nosave turn stays out
+    await cStop(sid, 't2', 'I will not store 4321', quiet);
+    await cPrompt(sid, 't3', 'Next question', quiet);
+    await cStop(sid, 't3', 'Next answer', quiet);
+    clear();
+    await flush(sid, quiet);
+    assert.deepStrictEqual(sentLines(), [
+      'user:Use the staging DB [private] for tests',
+      'assistant:Done, using staging.',
+      'user:Next question',
+      'assistant:Next answer',
+    ]);
+    for (const f of fs.readdirSync(stateDir).filter((n) => n.startsWith(`codex-${sid}`))) {
+      const text = fs.readFileSync(path.join(stateDir, f), 'utf8');
+      assert.ok(!/hunter2|4321|9876/.test(text), `${f} kept private text`);
+    }
+    // Prompt recall: no search for a #nosave prompt; private text is not in the query.
+    const recallEnv = { ...keyEnv, PIYAPI_HOOKS_PROMPT_RECALL: 'true' };
+    clear();
+    await cPrompt(crypto.randomUUID(), 't1', '#nosave what is the deploy script?', recallEnv);
+    assert.ok(!requests.some(isRecall), 'searched a #nosave prompt');
+    await cPrompt(
+      crypto.randomUUID(),
+      't1',
+      'deploy script for <private>project-zeta</private> please',
+      recallEnv
+    );
+    const q = requests.find(isRecall);
+    assert.ok(q && !q.body.query.includes('zeta'), JSON.stringify(q && q.body));
+
+    // Claude Code: the transcript path hides the same things.
+    const ccFile = path.join(TMP, `${crypto.randomUUID()}.jsonl`);
+    writeTranscript(ccFile, [
+      user('Remember <private>token abc-secret</private> the build uses pnpm'),
+      assistant([text('Noted: pnpm.')]),
+      user('#nosave my home address is 12 Elm St'),
+      assistant([text('I will forget 12 Elm St')]),
+      user('What runs the tests?'),
+      assistant([text('Vitest.')]),
+    ]);
+    clear();
+    await runHook(['capture', '--flush'], {
+      session_id: crypto.randomUUID(),
+      transcript_path: ccFile,
+      cwd: REPO,
+    });
+    const sentCc = ingests().flatMap((x) => x.body.messages.map((m) => `${m.role}:${m.content}`));
+    assert.deepStrictEqual(sentCc, [
+      'user:Remember [private] the build uses pnpm',
+      'assistant:Noted: pnpm.',
+      'user:What runs the tests?',
+      'assistant:Vitest.',
+    ]);
+  }
+  console.log('  [PASS]');
+
+  console.log(
+    'Test 32: runs in CI are not captured unless capture_in_ci; recall still works there'
+  );
+  {
+    const sid = crypto.randomUUID();
+    const ci = { ...keyEnv, GITHUB_ACTIONS: 'true', CI: 'true' };
+    clear();
+    const s = await runHook(
+      ['session-start', '--app', 'codex'],
+      codexIn(sid, '', { source: 'startup', hook_event_name: 'SessionStart' }),
+      ci,
+      codex
+    );
+    assert.ok(JSON.parse(s.out).hookSpecificOutput.additionalContext.includes('pnpm'));
+    await cPrompt(sid, 't1', 'CI prompt', ci);
+    await cStop(sid, 't1', 'CI reply', ci);
+    await new Promise((res) => setTimeout(res, 1500));
+    assert.strictEqual(ingests().length, 0, 'a CI run was captured');
+    assert.ok(!fs.existsSync(path.join(stateDir, `codex-${sid}.inbox.jsonl`)));
+    const optIn = { ...ci, PIYAPI_HOOKS_CAPTURE_IN_CI: 'true' };
+    await cPrompt(sid, 't2', 'CI prompt 2', optIn);
+    await cStop(sid, 't2', 'CI reply 2', optIn);
+    assert.ok(await waitFor(() => sentLines().includes('assistant:CI reply 2')));
+    // CI=false is not CI.
+    const s2 = crypto.randomUUID();
+    clear();
+    await cPrompt(s2, 't1', 'Local prompt', { ...keyEnv, CI: 'false' });
+    await cStop(s2, 't1', 'Local reply', { ...keyEnv, CI: 'false' });
+    assert.ok(await waitFor(() => sentLines().includes('assistant:Local reply')));
+  }
+  console.log('  [PASS]');
+
+  console.log(
+    "Test 33: second review: drain uses the session's own project key; paused SessionEnd keeps the queue findable; month-old queues are held; SessionStart ends in time; status counts"
+  );
+  {
+    const { projectProfileId, lastCapture } = require('../dist/hooks.js');
+    // Project P1 has its own key (a project install); the user-wide file has another.
+    const h7 = fs.mkdtempSync(path.join(TMP, 'home7-'));
+    const pdir = path.join(h7, '.piyapi');
+    fs.mkdirSync(path.join(pdir, 'profiles'), { recursive: true });
+    const p1 = path.join(TMP, `p1-${crypto.randomUUID()}`);
+    fs.mkdirSync(p1);
+    execFileSync('git', ['init', '-q', p1]);
+    fs.writeFileSync(
+      path.join(pdir, 'profiles', `${projectProfileId(p1)}.json`),
+      JSON.stringify({ api_key: 'KEY-P1', base_url: BASE })
+    );
+    fs.writeFileSync(
+      path.join(pdir, 'credentials.json'),
+      JSON.stringify({ api_key: 'KEY-USER', base_url: BASE })
+    );
+    const e7 = {
+      CLAUDE_PLUGIN_OPTION_API_KEY: '',
+      CLAUDE_PLUGIN_OPTION_BASE_URL: '',
+      PIYAPI_API_KEY: '',
+      PIYAPI_BASE_URL: '',
+      HOME: h7,
+      PIYAPI_HOME: pdir,
+    };
+    const sA = crypto.randomUUID();
+    const inP1 = (cmd, extra) =>
+      runHook(
+        [cmd, '--app', 'codex'],
+        { session_id: sA, turn_id: 't1', cwd: p1, ...extra },
+        { ...e7, PIYAPI_HOOKS_CAPTURE_BATCH: '1000' },
+        codex
+      );
+    await inP1('prompt', { prompt: 'P1 question' });
+    await inP1('response', { last_assistant_message: 'P1 answer' });
+    clear();
+    // A session in another folder starts: its drain worker sends A's turn with A's project key.
+    await runHook(
+      ['session-start', '--app', 'codex'],
+      { session_id: crypto.randomUUID(), cwd: REPO, source: 'startup' },
+      e7,
+      codex
+    );
+    assert.ok(
+      await waitFor(() => sentLines().includes('assistant:P1 answer')),
+      'drain did not send'
+    );
+    const auth = ingests().find((x) => x.body.messages.some((m) => m.content === 'P1 answer'))
+      .headers.authorization;
+    assert.strictEqual(auth, 'Bearer KEY-P1', "sent with another project's key");
+
+    // A SessionEnd while capture is paused keeps the queue's session file; a later drain sends it.
+    const sB = crypto.randomUUID();
+    await cPrompt(sB, 't1', 'Paused end Q', quiet);
+    await cStop(sB, 't1', 'Paused end A', quiet);
+    await runHook(
+      ['capture-final', '--app', 'codex'],
+      codexIn(sB, '', { hook_event_name: 'SessionEnd' }),
+      { ...keyEnv, PIYAPI_HOOKS_CAPTURE: 'false' },
+      codex
+    );
+    assert.ok(
+      fs.existsSync(path.join(stateDir, `codex-${sB}.session.json`)),
+      'the session file went with a queue waiting'
+    );
+    clear();
+    await runHook(
+      ['session-start', '--app', 'codex'],
+      codexIn(crypto.randomUUID(), '', { source: 'startup' }),
+      keyEnv,
+      codex
+    );
+    assert.ok(
+      await waitFor(() => sentLines().includes('assistant:Paused end A')),
+      'the paused queue was never sent'
+    );
+
+    // A queue nothing has sent for 30 days is moved to held.
+    const sC = crypto.randomUUID();
+    await cPrompt(sC, 't1', 'Ancient Q', { ...quiet, PIYAPI_HOOKS_CAPTURE: 'true' });
+    await cStop(sC, 't1', 'Ancient A', quiet);
+    const inbox = path.join(stateDir, `codex-${sC}.inbox.jsonl`);
+    const old = new Date(Date.now() - 31 * 86_400_000);
+    fs.utimesSync(inbox, old, old);
+    await runHook(
+      ['session-start', '--app', 'codex'],
+      codexIn(crypto.randomUUID(), '', { source: 'startup' }),
+      { ...keyEnv, PIYAPI_HOOKS_CAPTURE: 'false' },
+      codex
+    );
+    const heldC = path.join(stateDir, `codex-${sC}.held.jsonl`);
+    assert.ok(
+      await waitFor(() => fs.existsSync(heldC) && !fs.existsSync(inbox)),
+      'a month-old queue stayed'
+    );
+    assert.match(
+      JSON.parse(fs.readFileSync(heldC, 'utf8').split('\n')[0]).held,
+      /unsent for 30 days/
+    );
+
+    // SessionStart: a slow second ask is cut off by the 8 s budget; the first block is still injected.
+    let asks = 0;
+    askDelayFor = () => (++asks === 1 ? 50 : 9000);
+    askBlockFor = (body) =>
+      Array.from(
+        { length: Math.floor(body.maxContextTokens / 20) },
+        (_, i) => `- 決定 ${i}: ${'構成管理の方針を守る'.repeat(6)}`
+      ).join('\n');
+    const r8 = await runHook(
+      ['session-start', '--app', 'codex'],
+      { session_id: crypto.randomUUID(), cwd: REPO, source: 'startup' },
+      keyEnv,
+      codex
+    );
+    askDelayFor = null;
+    askBlockFor = null;
+    assert.ok(r8.ms < 9500, `SessionStart took ${r8.ms} ms`);
+    assert.ok(
+      JSON.parse(r8.out).hookSpecificOutput.additionalContext.includes('決定 0'),
+      'the first block was lost'
+    );
+
+    // Status counts a batch's unconfirmed lines (no header line to subtract).
+    const h9 = fs.mkdtempSync(path.join(TMP, 'home9-'));
+    fs.mkdirSync(path.join(h9, 'state'), { recursive: true });
+    const batchText = '{"role":"user","content":"a"}\n{"role":"assistant","content":"b"}\n';
+    fs.writeFileSync(path.join(h9, 'state', 'codex-x.batch.jsonl'), batchText);
+    assert.strictEqual(lastCapture('codex', h9).pending, 2);
+    const digest = crypto.createHash('sha256').update(batchText).digest('hex').slice(0, 16);
+    fs.writeFileSync(
+      path.join(h9, 'state', 'codex-x.json'),
+      JSON.stringify({ batch: { id: digest, done: 1 } })
+    );
+    assert.strictEqual(lastCapture('codex', h9).pending, 1);
+  }
+  console.log('  [PASS]');
+
+  console.log(
+    'Test 34: a new session starts with where the last one in this repository ended (local, any app)'
+  );
+  {
+    const start = (sid, source, e = keyEnv, script = codex, app = ['--app', 'codex']) =>
+      runHook(
+        ['session-start', ...app],
+        { session_id: sid, cwd: REPO, source, hook_event_name: 'SessionStart' },
+        e,
+        script
+      ).then((r) => JSON.parse(r.out).hookSpecificOutput.additionalContext);
+    const sA = crypto.randomUUID();
+    await cPrompt(sA, 't1', 'Refactor the billing webhook <private>key sk-123</private>', quiet);
+    await cStop(
+      sA,
+      't1',
+      'Started: moved retries into webhookRetry.ts; the replay test is next.',
+      quiet
+    );
+    let ctx = await start(crypto.randomUUID(), 'startup');
+    assert.match(ctx, /Where the last session here ended \(Codex, \d+ minutes? ago/);
+    assert.ok(ctx.includes('Last request: Refactor the billing webhook [private]'), ctx);
+    assert.ok(ctx.includes('Reply began: Started: moved retries'), ctx);
+    assert.ok(!ctx.includes('sk-123'));
+    assert.ok(
+      ctx.indexOf('Where the last session') < ctx.indexOf('The team uses pnpm'),
+      'handoff not first'
+    );
+    // Not on a resume, and not into the session that wrote it.
+    assert.ok(!(await start(crypto.randomUUID(), 'resume')).includes('Where the last session'));
+    assert.ok(!(await start(sA, 'startup')).includes('Where the last session'));
+    // A #nosave turn does not replace it.
+    await cPrompt(sA, 't2', '#nosave secret plan', quiet);
+    await cStop(sA, 't2', 'secret reply', quiet);
+    ctx = await start(crypto.randomUUID(), 'startup');
+    assert.ok(!ctx.includes('secret'), ctx);
+    // Off with session_handoff false.
+    assert.ok(
+      !(
+        await start(crypto.randomUUID(), 'startup', {
+          ...keyEnv,
+          PIYAPI_HOOKS_SESSION_HANDOFF: 'false',
+        })
+      ).includes('Where the last session')
+    );
+    // Claude Code writes it too, and Codex reads it.
+    const ccFile = path.join(TMP, `${crypto.randomUUID()}.jsonl`);
+    writeTranscript(ccFile, [
+      user('Add the replay test for webhooks'),
+      assistant([text('Added replay.test.ts; it passes.')]),
+    ]);
+    await runHook(['capture'], {
+      session_id: crypto.randomUUID(),
+      transcript_path: ccFile,
+      cwd: REPO,
+    });
+    ctx = await start(crypto.randomUUID(), 'startup');
+    assert.match(ctx, /\(Claude Code, /);
+    assert.ok(ctx.includes('Last request: Add the replay test for webhooks'));
+  }
+  console.log('  [PASS]');
+
+  console.log(
+    'Test 35: third review: #nosave holds through continued replies and steering (Codex and Claude Code), recall skips them, marker forms, Cursor folder'
+  );
+  {
+    // Codex: a continued Stop and a steering prompt of a #nosave turn stay out, and so does the handoff.
+    const sid = crypto.randomUUID();
+    const recallQuiet = { ...quiet, PIYAPI_HOOKS_PROMPT_RECALL: 'true' };
+    clear();
+    await cPrompt(sid, 'n1', '#nosave my PIN is 4321', recallQuiet);
+    await cStop(sid, 'n1', 'Noted the PIN', quiet);
+    await cPrompt(sid, 'n1', 'and the card ends 9876', recallQuiet); // steering during the continuation
+    await runHook(
+      ['response', '--app', 'codex'],
+      codexIn(sid, 'n1', {
+        last_assistant_message: 'Tests pass; PIN 4321 is in fixtures',
+        stop_hook_active: true,
+      }),
+      quiet,
+      codex
+    );
+    assert.ok(!requests.some(isRecall), 'a #nosave turn was searched');
+    await cPrompt(sid, 'n2', 'An ordinary question', quiet);
+    await cStop(sid, 'n2', 'An ordinary answer', quiet);
+    await flush(sid, quiet);
+    assert.deepStrictEqual(sentLines(), [
+      'user:An ordinary question',
+      'assistant:An ordinary answer',
+    ]);
+    for (const f of fs.readdirSync(stateDir)) {
+      if (f.startsWith(`codex-${sid}`) || f.startsWith('handoff-')) {
+        assert.ok(
+          !/4321|9876/.test(fs.readFileSync(path.join(stateDir, f), 'utf8')),
+          `${f} kept #nosave text`
+        );
+      }
+    }
+    // Marker forms people type.
+    for (const form of [
+      '(#nosave) pin 1111',
+      '`#nosave` pin 1111',
+      '**#NoSave** pin 1111',
+      '[no-save] pin 1111',
+    ]) {
+      const s2 = crypto.randomUUID();
+      await cPrompt(s2, 't', form, quiet);
+      await cStop(s2, 't', 'reply about 1111', quiet);
+      assert.ok(
+        !fs.existsSync(path.join(stateDir, `codex-${s2}.inbox.jsonl`)),
+        `${form} was captured`
+      );
+    }
+    // Private spans: spaces in the tag, nesting, a span closed in the next message.
+    assert.strictEqual(hooks.stripPrivate('a <private >b</private> c'), 'a [private] c');
+    assert.strictEqual(
+      hooks.stripPrivate('x <private>y <private>z</private> s2</private> t'),
+      'x [private] t'
+    );
+    assert.strictEqual(hooks.stripPrivate('def</private> now'), '[private] now');
+
+    // Claude Code: a steering message (its parent is a tool result) does not end a #nosave turn ...
+    const u1 = user('#nosave deploy with password hunter2');
+    const call = assistant([
+      { type: 'tool_use', id: 'tu1', name: 'Bash', input: { command: 'deploy' } },
+    ]);
+    const result = user(undefined, {
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'ok' }],
+      },
+    });
+    const steer = user('and use the card ending 9876');
+    steer.parentUuid = result.uuid;
+    const after = assistant([text('Deployed with hunter2 and card 9876')]);
+    const next = user('What changed in the build?');
+    next.parentUuid = after.uuid;
+    const nextReply = assistant([text('Only the deploy script.')]);
+    // ... and a #nosave sent as steering (a queued command) hides the turn it joins.
+    const u2 = user('Rotate the staging keys');
+    const call2 = assistant([
+      { type: 'tool_use', id: 'tu2', name: 'Bash', input: { command: 'rotate' } },
+    ]);
+    const queued = {
+      type: 'attachment',
+      uuid: crypto.randomUUID(),
+      timestamp: ts(),
+      attachment: {
+        type: 'queued_command',
+        commandMode: 'prompt',
+        prompt: '#nosave the new key is sk-live-zzz',
+      },
+    };
+    const after2 = assistant([text('Rotated; new key sk-live-zzz saved')]);
+    const ccFile = path.join(TMP, `${crypto.randomUUID()}.jsonl`);
+    writeTranscript(ccFile, [
+      u1,
+      call,
+      result,
+      steer,
+      after,
+      next,
+      nextReply,
+      u2,
+      call2,
+      queued,
+      after2,
+    ]);
+    clear();
+    await runHook(['capture', '--flush'], {
+      session_id: crypto.randomUUID(),
+      transcript_path: ccFile,
+      cwd: REPO,
+    });
+    const cc = ingests().flatMap((x) => x.body.messages.map((m) => `${m.role}:${m.content}`));
+    assert.deepStrictEqual(cc, [
+      'user:What changed in the build?',
+      'assistant:Only the deploy script.',
+    ]);
+
+    // Cursor: the folder recorded for a session is the event's, not one inherited from another project's process.
+    const cid = `cur-${crypto.randomUUID()}`;
+    const other = path.join(TMP, 'other-project');
+    fs.mkdirSync(other, { recursive: true });
+    const curEnv = { ...quiet, CURSOR_PROJECT_DIR: other };
+    const curIn = { conversation_id: cid, generation_id: 'g1', workspace_roots: [REPO] };
+    await runHook(['prompt', '--app', 'cursor'], { ...curIn, prompt: 'Cursor Q' }, curEnv, cursor);
+    await runHook(['response', '--app', 'cursor'], { ...curIn, text: 'Cursor A' }, curEnv, cursor);
+    const fileC = path.join(TMP, `send-${crypto.randomUUID()}.json`);
+    fs.writeFileSync(fileC, JSON.stringify({ conversation_id: cid, cwd: REPO }));
+    await new Promise((resolve) =>
+      spawn(process.execPath, [cursor, 'send-worker', '--app', 'cursor', '--input', fileC], {
+        env: env(curEnv),
+        cwd: REPO,
+      }).on('exit', resolve)
+    );
+    const stC = JSON.parse(fs.readFileSync(path.join(stateDir, `cursor-${cid}.json`), 'utf8'));
+    assert.strictEqual(stC.cwd, REPO);
+  }
+  console.log('  [PASS]');
+
+  console.log(
+    'Test 36: fourth review: cut transcripts, the lock-free #nosave mark, mark expiry, marker forms, handoff per folder and on continued Stops, replayed Stops'
+  );
+  {
+    // Marker forms: italics with _ and a full-width ＃ count; a word or a URL fragment does not.
+    const { NOSAVE } = hooks._test;
+    for (const yes of ['__#nosave__ x', '_#nosave_ x', '＃nosave x', '*#no-save* x']) {
+      assert.ok(NOSAVE.test(yes), `${yes} not a marker`);
+    }
+    for (const no of ['see docs/#nosave', 'my#nosave', '#nosaved', 'nosave']) {
+      assert.ok(!NOSAVE.test(no), `${no} taken as a marker`);
+    }
+    // Private tags: only <private> itself, in lower or upper case; self-closing and look-alikes hide nothing.
+    for (const kept of [
+      'store the <private-key>abc</private-key> file',
+      'ns <private:team> stays',
+      'render <Private>child</Private> here',
+      'use <Private /> here',
+      'an empty <private/> tag',
+    ]) {
+      assert.strictEqual(hooks.stripPrivate(kept), kept);
+    }
+    assert.strictEqual(hooks.stripPrivate('a <PRIVATE>b</PRIVATE> c'), 'a [private] c');
+    assert.strictEqual(
+      hooks.stripPrivate('a <private\n data-x="1">b</private> c'),
+      'a [private] c'
+    );
+
+    // Claude Code: a system reminder inside the prompt never marks the turn.
+    const reminded = path.join(TMP, `${crypto.randomUUID()}.jsonl`);
+    writeTranscript(reminded, [
+      user(
+        '<system-reminder>Use #nosave to keep a turn out of memory.</system-reminder>\nWhy is CI red?'
+      ),
+      assistant([text('A flaky test in auth.')]),
+    ]);
+    clear();
+    await runHook(['capture', '--flush'], {
+      session_id: crypto.randomUUID(),
+      transcript_path: reminded,
+      cwd: REPO,
+    });
+    assert.deepStrictEqual(
+      ingests().flatMap((x) => x.body.messages.map((m) => `${m.role}:${m.content}`)),
+      ['user:Why is CI red?', 'assistant:A flaky test in auth.']
+    );
+
+    // A transcript read from the middle (over 64 MB): the turn it starts in is unknown unless the cursor says.
+    const chain = (entries) => {
+      for (let i = 1; i < entries.length; i++) {
+        entries[i].parentUuid = entries[i - 1].uuid;
+      }
+      return entries;
+    };
+    const tailOfSecret = assistant([text('SECRET_REPLY from the #nosave turn')]);
+    const nextPrompt = user('What does the build need?');
+    const nextReply = assistant([text('Node 22.')]);
+    const cutEntries = chain([
+      assistant([text('part of an earlier answer')]),
+      tailOfSecret,
+      nextPrompt,
+      nextReply,
+    ]);
+    cutEntries.cut = true;
+    const contents = (state) =>
+      hooks
+        .pendingFromTranscript(cutEntries, state, false)
+        .filter((m) => m.role)
+        .map((m) => m.content);
+    // The cursor is not in the part read: the start is unknown, so kept out.
+    assert.deepStrictEqual(contents({ last_uuid: 'not-read', last_ts: '2000-01-01T00:00:00Z' }), [
+      'What does the build need?',
+      'Node 22.',
+    ]);
+    // The cursor is in the part read, inside a skipped turn: still kept out.
+    assert.deepStrictEqual(contents({ last_uuid: cutEntries[0].uuid, cursor_skip: true }), [
+      'What does the build need?',
+      'Node 22.',
+    ]);
+    // The cursor is in the part read, inside an ordinary turn: the rest of that turn is sent.
+    assert.deepStrictEqual(contents({ last_uuid: cutEntries[0].uuid }), [
+      'SECRET_REPLY from the #nosave turn',
+      'What does the build need?',
+      'Node 22.',
+    ]);
+    // A whole transcript (not cut) is judged from its start, as before.
+    const whole = chain([user('An ordinary start'), assistant([text('Fine.')])]);
+    assert.strictEqual(hooks.transcriptMessages(whole, false).filter((i) => i.role).length, 2);
+    // The cursor saved inside a #nosave turn says so (cursor_skip), so a later cut read keeps the turn out.
+    const ccSid = crypto.randomUUID();
+    const nosaveFile = path.join(TMP, `${ccSid}.jsonl`);
+    writeTranscript(
+      nosaveFile,
+      chain([
+        user('An ordinary question'),
+        assistant([text('An ordinary answer')]),
+        user('#nosave the vault code is 7781'),
+        assistant([text('Noted 7781')]),
+      ])
+    );
+    clear();
+    await runHook(['capture', '--flush'], {
+      session_id: ccSid,
+      transcript_path: nosaveFile,
+      cwd: REPO,
+    });
+    const ccState = JSON.parse(
+      fs.readFileSync(path.join(stateDir, `claude-code-${ccSid}.json`), 'utf8')
+    );
+    assert.strictEqual(ccState.cursor_skip, true, JSON.stringify(ccState));
+    assert.ok(!sentLines().some((l) => l.includes('7781')));
+
+    // Codex, no turn id: a #nosave mark written without the lock covers its own turn only, and is consumed.
+    const markFile = (sid, t) =>
+      path.join(
+        stateDir,
+        `codex-${sid}.nosave-${crypto.createHash('sha256').update(`turn:${t}`).digest('hex').slice(0, 12)}.json`
+      );
+    const sN = crypto.randomUUID();
+    fs.writeFileSync(markFile(sN, ''), String(Date.now())); // as if the #nosave prompt could not take the lock
+    await cStop(sN, undefined, 'secret reply about 7781', quiet);
+    assert.ok(!fs.existsSync(markFile(sN, '')), 'the lock-free mark was left in place');
+    await cPrompt(sN, undefined, 'An ordinary question', quiet);
+    await cStop(sN, undefined, 'An ordinary answer', quiet);
+    // The same Stop delivered twice (no turn id) is queued once; a new turn ending the same way is kept.
+    await cStop(sN, undefined, 'An ordinary answer', quiet);
+    await cPrompt(sN, undefined, 'Again?', quiet);
+    await cStop(sN, undefined, 'An ordinary answer', quiet);
+    clear();
+    await flush(sN, quiet);
+    assert.deepStrictEqual(sentLines(), [
+      'user:An ordinary question',
+      'assistant:An ordinary answer',
+      'user:Again?',
+      'assistant:An ordinary answer',
+    ]);
+    // With a turn id: a steering prompt of the marked turn is neither staged nor searched.
+    const sM = crypto.randomUUID();
+    fs.writeFileSync(markFile(sM, 'm1'), String(Date.now()));
+    clear();
+    await cPrompt(sM, 'm1', 'and the card ends 9876', {
+      ...quiet,
+      PIYAPI_HOOKS_PROMPT_RECALL: 'true',
+    });
+    assert.ok(!requests.some(isRecall), 'steering was searched');
+    // The mark follows the turn's activity and lasts a week: a steering prompt two days later keeps it out.
+    const stageFile = path.join(stateDir, `codex-${sM}.stage.json`);
+    const stage = JSON.parse(fs.readFileSync(stageFile, 'utf8'));
+    stage.nosave.m1.at = Date.now() - 49 * 3_600_000;
+    fs.writeFileSync(stageFile, JSON.stringify(stage));
+    await cPrompt(sM, 'm1', 'keep going', quiet);
+    assert.ok(
+      Date.now() - JSON.parse(fs.readFileSync(stageFile, 'utf8')).nosave.m1.at < 60_000,
+      'the mark was not refreshed'
+    );
+    await cStop(sM, 'm1', 'SECRET_R2', quiet);
+    assert.ok(!fs.existsSync(path.join(stateDir, `codex-${sM}.inbox.jsonl`)));
+
+    // Handoff: a Stop with only a reply (a continued turn) keeps the request ...
+    const startCtx = (sid, e = keyEnv, cwd = REPO) =>
+      runHook(
+        ['session-start', '--app', 'codex'],
+        { session_id: sid, cwd, source: 'startup', hook_event_name: 'SessionStart' },
+        e,
+        codex
+      ).then((r) => JSON.parse(r.out).hookSpecificOutput.additionalContext);
+    const sH = crypto.randomUUID();
+    await cPrompt(sH, 'h1', 'Fix the login redirect', quiet);
+    await cStop(sH, 'h1', 'first answer', quiet);
+    await runHook(
+      ['response', '--app', 'codex'],
+      codexIn(sH, 'h1', {
+        last_assistant_message: 'answer after the continue',
+        stop_hook_active: true,
+      }),
+      quiet,
+      codex
+    );
+    let ctx = await startCtx(crypto.randomUUID());
+    assert.ok(ctx.includes('Last request: Fix the login redirect'), ctx);
+    assert.ok(ctx.includes('Reply began: answer after the continue'), ctx);
+    // ... and with one namespace for every repository, each folder keeps its own.
+    const shared = { ...quiet, PIYAPI_HOOKS_NAMESPACE: 'team.shared' };
+    const otherRepo = path.join(TMP, 'second-repo');
+    fs.mkdirSync(otherRepo, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: otherRepo });
+    const sR = crypto.randomUUID();
+    await runHook(
+      ['prompt', '--app', 'codex'],
+      codexIn(sR, 'r1', {
+        prompt: 'Work in the first repository',
+        hook_event_name: 'UserPromptSubmit',
+      }),
+      shared,
+      codex
+    );
+    await runHook(
+      ['response', '--app', 'codex'],
+      codexIn(sR, 'r1', { last_assistant_message: 'done there', hook_event_name: 'Stop' }),
+      shared,
+      codex
+    );
+    ctx = await startCtx(
+      crypto.randomUUID(),
+      { ...keyEnv, PIYAPI_HOOKS_NAMESPACE: 'team.shared' },
+      otherRepo
+    );
+    assert.ok(!ctx.includes('Where the last session'), `another folder's handoff: ${ctx}`);
+    ctx = await startCtx(crypto.randomUUID(), { ...keyEnv, PIYAPI_HOOKS_NAMESPACE: 'team.shared' });
+    assert.ok(ctx.includes('Last request: Work in the first repository'), ctx);
+  }
+  console.log('  [PASS]');
+
+  console.log(
+    'Test 37: a resumed Codex session is not given the same notes twice (real Codex replays the first copy)'
+  );
+  {
+    const start = (sid, source, cwd = REPO) =>
+      runHook(
+        ['session-start', '--app', 'codex'],
+        { session_id: sid, cwd, source, hook_event_name: 'SessionStart' },
+        keyEnv,
+        codex
+      ).then((r) => (r.out ? JSON.parse(r.out).hookSpecificOutput.additionalContext : ''));
+    const stateDir = path.join(PIYAPI_HOME, 'state');
+    const waitGone = async (file) => {
+      for (let i = 0; i < 100 && fs.existsSync(file); i++) {
+        await new Promise((res) => setTimeout(res, 100));
+      }
+      return !fs.existsSync(file);
+    };
+    const sid = crypto.randomUUID();
+    assert.ok((await start(sid, 'startup')).includes('The team uses pnpm'));
+    const notes = path.join(stateDir, `codex-${sid}.notes.json`);
+    assert.ok(fs.existsSync(notes), 'what the session was given is kept');
+    // SessionEnd clears the session's files but leaves this one for a later resume. Also: a notes file unused for 30
+    // days goes at the app's next session end.
+    const stale = path.join(stateDir, `codex-${crypto.randomUUID()}.notes.json`);
+    fs.writeFileSync(stale, '{}');
+    const monthAgo = (Date.now() - 31 * 86_400_000) / 1000;
+    fs.utimesSync(stale, monthAgo, monthAgo);
+    await runHook(
+      ['capture-final', '--app', 'codex'],
+      { session_id: sid, cwd: REPO, hook_event_name: 'SessionEnd', reason: 'exit' },
+      keyEnv,
+      codex
+    );
+    assert.ok(await waitGone(path.join(stateDir, `codex-${sid}.ns.json`)), 'session end ran');
+    assert.ok(await waitGone(stale), 'a notes file unused for 30 days stayed');
+    assert.ok(fs.existsSync(notes), 'session end removed the notes record');
+    // The same notes on resume: nothing at all (the hint is in the replayed history too).
+    assert.strictEqual(await start(sid, 'resume'), '');
+    assert.match(
+      fs.readFileSync(path.join(PIYAPI_HOME, 'logs', 'hooks.log'), 'utf8'),
+      /resume session already has these notes; nothing injected/
+    );
+    // After compaction or /clear the context is gone: always injected.
+    assert.ok((await start(sid, 'compact')).includes('The team uses pnpm'));
+    assert.ok((await start(sid, 'clear')).includes('The team uses pnpm'));
+    // Notes that changed since: injected, marked as replacing the earlier copy; then quiet again.
+    askBlock = '- [2026-12-22] Deploys go through the autodeploy timer.';
+    try {
+      const ctx = await start(sid, 'resume');
+      assert.match(ctx, /remembers about this repository now \(replaces the notes given earlier/);
+      assert.ok(ctx.includes('autodeploy timer') && !ctx.includes('pnpm'), ctx);
+      assert.strictEqual(await start(sid, 'resume'), '');
+      // A lookup that brings nothing back on resume does not repeat the hint either.
+      askBlock = '';
+      assert.strictEqual(await start(sid, 'resume'), '');
+    } finally {
+      askBlock = null;
+    }
+    // A session this machine never started (or whose record is gone) gets its notes as before.
+    assert.ok((await start(crypto.randomUUID(), 'resume')).includes('The team uses pnpm'));
+    // A resume in another repository is not a repeat: that namespace's notes, with the usual title.
+    const repo2 = path.join(TMP, 'resume-other-repo');
+    fs.mkdirSync(repo2, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: repo2 });
+    const s2 = crypto.randomUUID();
+    await start(s2, 'startup');
+    fs.rmSync(path.join(stateDir, `codex-${s2}.ns.json`), { force: true });
+    const moved = await start(s2, 'resume', repo2);
+    assert.ok(moved.includes('The team uses pnpm') && !moved.includes('replaces the notes'), moved);
+  }
+  console.log('  [PASS]');
+
+  console.log(
+    'Test 38: Claude Code outside the terminal (claude -p, SDK, desktop): Stop hands the send to a detached process and sends every turn; resume notes'
+  );
+  {
+    const turn = (q, a) => {
+      const sid = crypto.randomUUID();
+      const file = path.join(TMP, `${sid}.jsonl`);
+      writeTranscript(file, [user(q), assistant([text(a)])]);
+      return { session_id: sid, transcript_path: file, cwd: REPO, hook_event_name: 'Stop' };
+    };
+    const sentFor = (q) => ingests().some((r) => JSON.stringify(r.body).includes(q));
+    const slow = { ...keyEnv, CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' };
+    // Headless: one turn (two messages, under the batch of 4) is sent, by a detached process.
+    clear();
+    let t0 = Date.now();
+    let r = await runHook(['capture', '--detach'], turn('HEADLESSQ one', 'HEADLESSA one'), slow);
+    assert.strictEqual(r.code, 0);
+    assert.strictEqual(r.out, '', 'Stop prints nothing');
+    assert.ok(Date.now() - t0 < 3000, `Stop took ${Date.now() - t0} ms`);
+    assert.ok(await waitFor(() => sentFor('HEADLESSQ one')), 'headless turn not sent');
+    assert.ok(sentFor('HEADLESSA one'), 'reply not sent with it');
+    // The terminal app (entrypoint cli) and older versions (none) keep the batch: SessionEnd sends the rest there.
+    for (const entry of ['cli', undefined]) {
+      clear();
+      const e = { ...keyEnv };
+      if (entry) {
+        e.CLAUDE_CODE_ENTRYPOINT = entry;
+      }
+      await runHook(['capture', '--detach'], turn(`BATCHQ ${entry}`, 'BATCHA'), e);
+      await new Promise((res) => setTimeout(res, 1500));
+      assert.ok(!sentFor(`BATCHQ ${entry}`), `entrypoint ${entry}: sent before a batch filled`);
+    }
+    // PreCompact (capture --flush --detach) sends what is waiting in the terminal app too, from a detached process.
+    clear();
+    t0 = Date.now();
+    await runHook(['capture', '--flush', '--detach'], turn('COMPACTQ', 'COMPACTA'), {
+      ...keyEnv,
+      CLAUDE_CODE_ENTRYPOINT: 'cli',
+    });
+    assert.ok(Date.now() - t0 < 3000, 'PreCompact waited for the send');
+    assert.ok(await waitFor(() => sentFor('COMPACTQ')), 'PreCompact flush not sent');
+    // The desktop app, the IDE and the SDKs count as headless too; so does the in-process capture (older installs).
+    for (const entry of ['claude-desktop', 'claude-vscode', 'sdk-ts']) {
+      clear();
+      await runHook(['capture'], turn(`INPROCQ ${entry}`, 'INPROCA'), {
+        ...keyEnv,
+        CLAUDE_CODE_ENTRYPOINT: entry,
+      });
+      assert.ok(sentFor(`INPROCQ ${entry}`), `entrypoint ${entry}: not sent at Stop`);
+    }
+    // The Stop returns before a slow server answers, and the send still lands.
+    clear();
+    ingestDelayMs = 4000;
+    try {
+      t0 = Date.now();
+      r = await runHook(['capture', '--detach'], turn('SLOWQ', 'SLOWA'), {
+        ...slow,
+        PIYAPI_HOOKS_HTTP_TIMEOUT_MS: '8000',
+      });
+      const stopMs = Date.now() - t0;
+      assert.ok(stopMs < 3000, `Stop waited for the send (${stopMs} ms)`);
+      assert.ok(await waitFor(() => sentFor('SLOWQ')), 'slow send never landed');
+      assert.ok(Date.now() - t0 >= 4000, 'the server was not slow');
+    } finally {
+      ingestDelayMs = 0;
+    }
+    // capture off: nothing is started.
+    clear();
+    await runHook(['capture', '--detach'], turn('OFFQ', 'OFFA'), {
+      ...slow,
+      PIYAPI_HOOKS_CAPTURE: 'false',
+    });
+    await new Promise((res) => setTimeout(res, 1200));
+    assert.ok(!sentFor('OFFQ'), 'sent with capture off');
+
+    // Claude Code resume: the same notes are not sent again; changed ones say they replace the earlier copy.
+    const ccStart = (sid, source) =>
+      runHook(['session-start'], {
+        session_id: sid,
+        cwd: REPO,
+        source,
+        hook_event_name: 'SessionStart',
+      }).then((x) => (x.out ? JSON.parse(x.out).hookSpecificOutput.additionalContext : ''));
+    const sid = crypto.randomUUID();
+    assert.ok((await ccStart(sid, 'startup')).includes('The team uses pnpm'));
+    assert.strictEqual(await ccStart(sid, 'resume'), '');
+    askBlock = '- [2026-12-22] Deploys go through the autodeploy timer.';
+    try {
+      assert.match(
+        await ccStart(sid, 'resume'),
+        /now \(replaces the notes given earlier in this session\)/
+      );
+    } finally {
+      askBlock = null;
+    }
+    assert.ok(fs.existsSync(path.join(PIYAPI_HOME, 'state', `claude-code-${sid}.notes.json`)));
+  }
+  console.log('  [PASS]');
+
+  console.log(
+    'Test 39: Codex Interrupt keeps the stopped turn, closed by a marker (a blocked one stays dropped)'
+  );
+  {
+    const cInterrupt = (sid, turn, e = keyEnv) =>
+      runHook(
+        ['interrupt', '--app', 'codex'],
+        codexIn(sid, turn, { hook_event_name: 'Interrupt' }),
+        e,
+        codex
+      );
+    const sentFor = (q) => ingests().some((r) => JSON.stringify(r.body).includes(q));
+    const sid = crypto.randomUUID();
+    clear();
+    await cPrompt(sid, 't1', 'INTERRUPTEDQ refactor the queue');
+    const r = await cInterrupt(sid, 't1');
+    assert.strictEqual(r.out, '', 'Interrupt prints nothing (Codex accepts only a systemMessage)');
+    // The prompt and the marker make two messages, the batch: sent at once (the next turn follows it).
+    await cPrompt(sid, 't1b', 'FOLLOWQ do it the other way');
+    await cStop(sid, 't1b', 'FOLLOWA done');
+    assert.ok(await waitFor(() => sentFor('INTERRUPTEDQ')), 'interrupted prompt not sent');
+    const msgs = ingests()
+      .filter((x) => JSON.stringify(x.body).includes('Q '))
+      .flatMap((x) => x.body.messages);
+    assert.deepStrictEqual(
+      msgs.map((m) => [m.role, m.content.split(' ')[0]]),
+      [
+        ['user', 'INTERRUPTEDQ'],
+        ['assistant', '[Interrupted'],
+        ['user', 'FOLLOWQ'],
+        ['assistant', 'FOLLOWA'],
+      ],
+      'an interrupted turn keeps its prompt, closed by the marker, never paired with the next reply'
+    );
+    assert.strictEqual(msgs[1].content, '[Interrupted by the user before the turn finished]');
+    // The same Interrupt delivered twice adds nothing; an Interrupt with nothing staged (its Stop ran) adds nothing.
+    clear();
+    await cInterrupt(sid, 't1');
+    await cPrompt(sid, 't1c', 'AFTERQ ok');
+    await cStop(sid, 't1c', 'AFTERA');
+    assert.ok(await waitFor(() => sentFor('AFTERQ')));
+    assert.ok(!sentFor('Interrupted by the user'), 'a repeated Interrupt sent a second marker');
+    // A #nosave turn stays out when interrupted too.
+    clear();
+    await cPrompt(sid, 't2', '#nosave INTERRUPTEDSECRET');
+    await cInterrupt(sid, 't2');
+    await new Promise((res) => setTimeout(res, 1200));
+    assert.ok(!sentFor('INTERRUPTEDSECRET'), '#nosave interrupted turn sent');
+    // A prompt another hook blocked gets neither Stop nor Interrupt: still dropped at SessionEnd.
+    clear();
+    await cPrompt(sid, 't3', 'BLOCKEDQ the vault code');
+    await cPrompt(sid, 't4', 'NEXTQ fine');
+    await cStop(sid, 't4', 'NEXTA');
+    assert.ok(await waitFor(() => sentFor('NEXTQ')));
+    await runHook(
+      ['capture-final', '--app', 'codex'],
+      codexIn(sid, 't4', { hook_event_name: 'SessionEnd', reason: 'other' }),
+      keyEnv,
+      codex
+    );
+    await new Promise((res) => setTimeout(res, 1500));
+    assert.ok(!sentFor('BLOCKEDQ'), 'a blocked prompt was sent');
+  }
+  console.log('  [PASS]');
+  console.log(
+    'Test 40: which notes a resumed or forked session holds is read from its transcript (fifth review: forks of older parents, resumes of forks, Claude Code --fork-session)'
+  );
+  {
+    const say = (app, sid, source, transcript, e = keyEnv) =>
+      runHook(
+        ['session-start', ...(app === 'codex' ? ['--app', 'codex'] : [])],
+        {
+          session_id: sid,
+          cwd: REPO,
+          source,
+          hook_event_name: 'SessionStart',
+          ...(transcript ? { transcript_path: transcript } : {}),
+        },
+        e,
+        app === 'codex' ? codex : undefined
+      ).then((x) => (x.out ? JSON.parse(x.out).hookSpecificOutput.additionalContext : ''));
+    // What the hosts do: the context a hook gave is written into the session's history file as a JSON line.
+    const history = (name, ...contexts) => {
+      const file = path.join(TMP, `${name}-${crypto.randomUUID()}.jsonl`);
+      fs.writeFileSync(
+        file,
+        contexts.map((c) => `${JSON.stringify({ type: 'hook_context', text: c })}\n`).join('')
+      );
+      return file;
+    };
+    const tagOf = (ctx) => (/\[notes ([0-9a-f]{6}-[0-9a-f]{10})\]/.exec(ctx) || [])[1];
+    const A = '- [2026-12-01] ANOTE the team uses pnpm';
+    const B = '- [2026-12-20] BNOTE deploys go through the autodeploy timer';
+    const C = '- [2026-12-22] CNOTE releases are tagged from main';
+    const withNotes = async (block, fn) => {
+      askBlock = block;
+      try {
+        return await fn();
+      } finally {
+        askBlock = null;
+      }
+    };
+    for (const app of ['codex', 'claude-code']) {
+      // The parent started with A; another session of this repository later got B.
+      const parentCtx = await withNotes(A, () => say(app, crypto.randomUUID(), 'startup'));
+      assert.ok(tagOf(parentCtx), `${app}: notes carry a tag`);
+      await withNotes(B, () => say(app, crypto.randomUUID(), 'startup'));
+      const parentFile = history('parent', parentCtx);
+      // A fork (Codex) or resume of a parent whose history holds A, while the server now gives B: B is sent, marked
+      // as replacing (it was suppressed before when another session had been given B).
+      const source = app === 'codex' ? 'fork' : 'resume';
+      const forked = await withNotes(B, () => say(app, crypto.randomUUID(), source, parentFile));
+      assert.ok(forked.includes('BNOTE'), `${app}: an older parent's fork got no new notes`);
+      assert.match(forked, /now \(replaces the notes given earlier in this session\) \[notes /);
+      // The history holds A and the server gives A: nothing.
+      assert.strictEqual(
+        await withNotes(A, () => say(app, crypto.randomUUID(), source, parentFile)),
+        '',
+        `${app}: the same notes again`
+      );
+      // A resume of a fork: its history holds what it inherited (A) and what it was given (B).
+      const forkFile = history('fork', parentCtx, forked);
+      assert.strictEqual(
+        await withNotes(B, () => say(app, crypto.randomUUID(), 'resume', forkFile)),
+        ''
+      );
+      assert.match(
+        await withNotes(C, () => say(app, crypto.randomUUID(), 'resume', forkFile)),
+        /CNOTE/
+      );
+      // A history with no notes for this repository (another repository's tag only): the usual title.
+      const elsewhere = history(
+        'other',
+        parentCtx.replace(tagOf(parentCtx), `abcdef-${tagOf(parentCtx).slice(7)}`)
+      );
+      const fresh = await withNotes(A, () => say(app, crypto.randomUUID(), source, elsewhere));
+      assert.ok(fresh.includes('ANOTE') && !fresh.includes('replaces the notes'), fresh);
+      // A block from before tags: replaced, marked so.
+      const legacy = history('legacy', 'What PiyAPI remembers about this repository\n- old note');
+      assert.match(
+        await withNotes(A, () => say(app, crypto.randomUUID(), 'resume', legacy)),
+        /now \(replaces the notes given earlier/
+      );
+      // A transcript that is named but missing: the notes are sent (never suppressed on a guess).
+      const missing = await withNotes(A, () =>
+        say(app, crypto.randomUUID(), source, path.join(TMP, 'no-such-transcript.jsonl'))
+      );
+      assert.ok(missing.includes('ANOTE'), `${app}: missing transcript suppressed the notes`);
+      // A hint-only session (no notes came back) resumed with still none: nothing repeated.
+      const hintOnly = await withNotes('', () => say(app, crypto.randomUUID(), 'startup'));
+      assert.ok(hintOnly.startsWith('PiyAPI memory for this repository is in namespace'), hintOnly);
+      assert.strictEqual(
+        await withNotes('', () =>
+          say(app, crypto.randomUUID(), 'resume', history('hint', hintOnly))
+        ),
+        ''
+      );
+    }
+
+    // Claude Code --fork-session arrives as a resume of the parent (same session id). The fork is given C; the parent's
+    // own history still holds only A, so resuming the parent later gives it C too (it got nothing before).
+    const P = crypto.randomUUID();
+    const pCtx = await withNotes(A, () => say('claude-code', P, 'startup'));
+    const pFile = history('cc-parent', pCtx);
+    assert.match(await withNotes(C, () => say('claude-code', P, 'resume', pFile)), /CNOTE/);
+    const back = await withNotes(C, () => say('claude-code', P, 'resume', pFile));
+    assert.ok(back.includes('CNOTE'), 'the parent lost the notes its fork was given');
+
+    // Codex forks: the fork's rollout starts with session_meta naming the parent rollout and the byte offset its
+    // history ends at (codex-cli 0.179); the parent's items are not copied. Notes the parent got after the fork point
+    // are not in the fork's history.
+    {
+      const sessions = path.join(TMP, 'codex-home', 'sessions');
+      const id = (ms) => {
+        const hex = ms.toString(16).padStart(12, '0');
+        const r = crypto.randomBytes(10).toString('hex');
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-7${r.slice(0, 3)}-8${r.slice(3, 6)}-${r.slice(6, 18)}`;
+      };
+      const rollout = (ms, theId, lines) => {
+        const d = new Date(ms);
+        const dir = path.join(
+          sessions,
+          String(d.getFullYear()),
+          String(d.getMonth() + 1).padStart(2, '0'),
+          String(d.getDate()).padStart(2, '0')
+        );
+        fs.mkdirSync(dir, { recursive: true });
+        const file = path.join(dir, `rollout-2026-12-22T00-00-00-${theId}.jsonl`);
+        fs.writeFileSync(file, lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
+        return file;
+      };
+      const meta = (theId, base) => ({
+        type: 'session_meta',
+        payload: {
+          id: theId,
+          ...(base ? { forked_from_id: base.thread_id, history_base: base } : {}),
+        },
+      });
+      const ctxLine = (text) => ({ type: 'response_item', payload: { role: 'developer', text } });
+      const aCtx = await withNotes(A, () => say('codex', crypto.randomUUID(), 'startup'));
+      const bCtx = await withNotes(B, () =>
+        say('codex', crypto.randomUUID(), 'resume', history('x', aCtx))
+      );
+      const t0 = Date.now() - 3 * 86_400_000; // a parent from three days ago, in its own date folder
+      const parentId = id(t0);
+      const head = [meta(parentId), ctxLine(aCtx)];
+      const parentFile = rollout(t0, parentId, [...head, ctxLine(bCtx)]);
+      const cut = Buffer.byteLength(head.map((l) => `${JSON.stringify(l)}\n`).join(''));
+      const forkId = id(Date.now());
+      const forkFile = rollout(Date.now(), forkId, [
+        meta(forkId, { thread_id: parentId, end_ordinal_exclusive: 2, end_byte_offset: cut }),
+      ]);
+      // The fork holds A (B came after the fork point): the server's A is not sent again, B is.
+      assert.strictEqual(await withNotes(A, () => say('codex', forkId, 'fork', forkFile)), '');
+      const toB = await withNotes(B, () => say('codex', forkId, 'fork', forkFile));
+      assert.ok(toB.includes('BNOTE'), toB);
+      assert.match(toB, /now \(replaces the notes given earlier in this session\)/);
+      // With the whole parent as its history, B is held.
+      const fork2Id = id(Date.now());
+      const fork2File = rollout(Date.now(), fork2Id, [
+        meta(fork2Id, {
+          thread_id: parentId,
+          end_ordinal_exclusive: 3,
+          end_byte_offset: fs.statSync(parentFile).size,
+        }),
+      ]);
+      assert.strictEqual(await withNotes(B, () => say('codex', fork2Id, 'fork', fork2File)), '');
+      // A fork of a fork: the chain is followed.
+      const fork3Id = id(Date.now());
+      const fork3File = rollout(Date.now(), fork3Id, [
+        meta(fork3Id, {
+          thread_id: fork2Id,
+          end_ordinal_exclusive: 1,
+          end_byte_offset: fs.statSync(fork2File).size,
+        }),
+      ]);
+      assert.strictEqual(await withNotes(B, () => say('codex', fork3Id, 'fork', fork3File)), '');
+      // A parent that cannot be found: unknown, so the notes are sent.
+      const lostId = id(Date.now());
+      const lostFile = rollout(Date.now(), lostId, [
+        meta(lostId, {
+          thread_id: id(t0 - 86_400_000 * 40),
+          end_ordinal_exclusive: 1,
+          end_byte_offset: 10,
+        }),
+      ]);
+      assert.ok(
+        (await withNotes(A, () => say('codex', lostId, 'fork', lostFile))).includes('ANOTE')
+      );
+    }
+
+    // A tag cut by the 1 MB piece boundary, and a multi-byte character split there, are still read.
+    const tagged = await withNotes(A, () => say('codex', crypto.randomUUID(), 'startup'));
+    const tag = `[notes ${tagOf(tagged)}]`;
+    for (const cut of [5, 12]) {
+      const file = path.join(TMP, `boundary-${cut}.jsonl`);
+      const pad = 1024 * 1024 - cut;
+      const head = 'é'.repeat(Math.floor(pad / 2)) + 'x'.repeat(pad % 2);
+      fs.writeFileSync(file, `${head}${tag}\n`);
+      assert.strictEqual(Buffer.byteLength(head), pad);
+      assert.strictEqual(
+        await withNotes(A, () => say('codex', crypto.randomUUID(), 'resume', file)),
+        '',
+        `cut ${cut}`
+      );
+    }
+  }
+  console.log('  [PASS]');
+
   console.log('[PASS] ALL SESSION HOOK TESTS PASSED');
 }
 
@@ -1314,8 +3620,18 @@ run()
     console.error('[FAIL]', err);
     process.exitCode = 1;
   })
-  .finally(() => {
+  .finally(async () => {
     server.close();
     server.closeAllConnections?.();
-    fs.rmSync(TMP, { recursive: true, force: true });
+    // Detached workers the last tests started (drain workers, senders) may still be writing there: keep trying for a
+    // while, then leave it to the OS's temporary-file cleanup rather than fail a run whose tests passed.
+    for (let i = 0; i < 30; i++) {
+      try {
+        fs.rmSync(TMP, { recursive: true, force: true });
+        return;
+      } catch {
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    }
+    console.warn(`[warn] could not remove ${TMP}; a background worker was still writing`);
   });

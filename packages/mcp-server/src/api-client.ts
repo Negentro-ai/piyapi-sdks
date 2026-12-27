@@ -4,10 +4,13 @@
  * Handles HTTP communication with the PiyAPI server.
  * Features:
  * - Dynamic route-aware timeouts (15s–120s)
- * - Zero timeout-retry amplification (eliminates cascading DoS)
- * - No paid or non-idempotent POST resent after a 5xx or a dropped connection (see retryDelayMs)
+ * - A timed-out request is resent at most once, and only a replay-safe one on a short route (see TIMEOUT_RESEND_MAX_MS)
+ * - Refusals (429, 503 SERVER_BUSY, EMBEDDING_QUEUE_FULL) wait their Retry-After plus random jitter, within a
+ *   per-request wait budget, so clients refused together do not come back together (REL-33, as packages/sdk)
+ * - No paid or non-idempotent POST resent after a 5xx, a timeout or a dropped connection (see retryDelayMs)
  * - Automatic Idempotency-Key injection for mutations (POST/PATCH/PUT)
  * - Safe HTML reverse-proxy error sanitization (Cloudflare/Nginx 502/503/504)
+ * - An answer that is not PiyAPI's is an error, never a success, and no redirect to another host (own-answer.ts)
  * - Comprehensive HTTP status code mappings and structured error reporting
  * - Accurate Node.js AbortError & network failure detection
  * - Base URL & path normalization
@@ -18,6 +21,8 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 
+import { noteApiIgnored } from './ignored-arguments.js';
+import { fetchOwn, isOwnAnswer, RefusedRedirect, whoAnswers } from './own-answer.js';
 import { packageVersion } from './version.js';
 
 const DEFAULT_BASE_URL = 'https://api.piyapi.cloud';
@@ -31,6 +36,22 @@ const MAX_RETRY_AFTER_MS = 15_000;
  * long is honoured for it (once per request: see apiRequest).
  */
 const MAX_QUEUE_FULL_RETRY_AFTER_MS = 30_000;
+/**
+ * A refusal is resent after its Retry-After plus up to that long again, at most this much, at random: the SDK's
+ * BUSY_SPREAD_MS (packages/sdk/src/resendPlan.ts, REL-33). Without it every client refused in the same second came back
+ * in the same second, and the overload guard refused them again.
+ */
+const REFUSAL_SPREAD_MS = 5_000;
+/**
+ * The most one request waits between attempts, all waits together: MCP clients commonly give up on a tool call after
+ * 60 s, and the attempts themselves take time too. The SDK's busy allowance is 60 s; a tool call has less room.
+ */
+const MAX_TOTAL_WAIT_MS = 45_000;
+/**
+ * A timed-out request is resent (once) only when its route's timeout is at most this long: a second wait on a 60-120 s
+ * route would outlast the MCP client, and a heavy route that timed out once most likely times out again.
+ */
+const TIMEOUT_RESEND_MAX_MS = 30_000;
 /**
  * Error codes the server sends when it refused a request before doing any work (nothing ran, nothing stored), so a
  * resend is harmless even for a POST that is not replay-safe: the overload guard's SERVER_BUSY and the embedding
@@ -52,7 +73,10 @@ const CONNECT_FAILURES = new Set([
   'UND_ERR_CONNECT_TIMEOUT',
 ]);
 
-/** POSTs that are reads (or, for /graph/relationships, an upsert): sending one twice does no harm. */
+/**
+ * POSTs that are reads (or, for /graph/relationships, an upsert): sending one twice does no harm. POST /check is
+ * read-only (src/routes/check.routes.ts) but listed in isReplaySafe, since use_judge makes it spend model calls.
+ */
 const REPLAY_SAFE_POSTS = new Set([
   '/search',
   '/search/semantic',
@@ -63,6 +87,10 @@ const REPLAY_SAFE_POSTS = new Set([
   '/kg/search',
   '/kg/time-travel',
 ]);
+
+/** POSTs that change nothing, so an answer that could not be confirmed needs no look at what was done. */
+const READ_POSTS =
+  /^\/(search(\/\w+)?|graph\/search|kg\/(search|time-travel)|context\/retrieve|ask|check)$/;
 
 /**
  * Memory creates: the server returns the first response for a resend under the same Idempotency-Key, and a batch run
@@ -308,9 +336,10 @@ export class PiyAPIError extends Error {
 // ─── Helpers ─────────────────────────────────────────────────────────
 
 /**
- * Whether a request may be resent after a 5xx or a dropped connection, when the first attempt may have run on the
- * server. A POST is not, unless it is a read, a context-only /ask (retrieval, no server model call), or a memory
- * create carrying an Idempotency-Key (IDEMPOTENT_CREATES: single and batch creates, sync and async). An /ask answer,
+ * Whether a request may be resent after a 5xx, a timeout or a dropped connection, when the first attempt may have run
+ * on the server. A POST is not, unless it is a read (a /check without use_judge included), a context-only /ask
+ * (retrieval, no server model call), /memories/:id/replaces (idempotent), or a memory create carrying an
+ * Idempotency-Key (IDEMPOTENT_CREATES: single and batch creates, sync and async). An /ask answer,
  * chat completions, mining, ingest, feedback and the like are never resent this way: the first attempt may already
  * be paid for or recorded.
  * @param method HTTP method
@@ -330,6 +359,15 @@ export function isReplaySafe(
   const route = (path.split('?')[0] || '/').replace(/\/+$/, '') || '/';
   if (REPLAY_SAFE_POSTS.has(route)) {
     return true;
+  }
+  // Marks what a stored memory replaces; the server reports memories already replaced as skipped
+  // (src/routes/memoryReplaces.ts), and the SDK sends it replay-safe.
+  if (/^\/memories\/[^/]+\/replaces$/.test(route)) {
+    return true;
+  }
+  // A read; with use_judge it asks a model about up to 12 pairs, so that check is sent once (as the SDK does).
+  if (route === '/check') {
+    return body?.use_judge !== true && body?.useJudge !== true;
   }
   if (IDEMPOTENT_CREATES.has(route)) {
     return Object.keys(headers || {}).some((h) => h.toLowerCase() === 'idempotency-key');
@@ -362,11 +400,19 @@ function backoffMs(attempt: number): number {
 }
 
 /**
+ * A refusal's wait: what the server asked for plus up to that long again (at most REFUSAL_SPREAD_MS), at random.
+ * @param ms The Retry-After in milliseconds (or a backoff when there was none)
+ */
+function spread(ms: number): number {
+  return ms + Math.random() * Math.min(ms, REFUSAL_SPREAD_MS);
+}
+
+/**
  * Milliseconds to wait before resending after an error response, or null when the error goes to the caller now.
  * - Refused before any work ran, so always safe: 429 (not a quota), 503 SERVER_BUSY (overload guard), 503 or 429
  *   EMBEDDING_QUEUE_FULL (embedding backpressure; nothing stored), and 409 IDEMPOTENCY_IN_PROGRESS. Waits the
- *   Retry-After; a longer one than MAX_RETRY_AFTER_MS (MAX_QUEUE_FULL_RETRY_AFTER_MS for EMBEDDING_QUEUE_FULL, whose
- *   Retry-After is always 30 s) is returned to the caller.
+ *   Retry-After plus jitter (spread); a Retry-After longer than MAX_RETRY_AFTER_MS (MAX_QUEUE_FULL_RETRY_AFTER_MS for
+ *   EMBEDDING_QUEUE_FULL, whose Retry-After is always 30 s) is returned to the caller.
  * - Any other 5xx only when the request is replay-safe. The server puts Retry-After on every 503 it raises (default
  *   30 s), including failures after the model ran, so a Retry-After alone does not show that nothing ran.
  * - Never a NOT_RESENT code (503 SEARCH_TIMEOUT), which a resend would most likely meet again.
@@ -395,7 +441,9 @@ export function retryDelayMs(
   if (refused) {
     const seconds = Number.parseInt(retryAfter ?? '', 10);
     const ms = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : backoffMs(attempt);
-    return ms <= (queueFull ? MAX_QUEUE_FULL_RETRY_AFTER_MS : MAX_RETRY_AFTER_MS) ? ms : null;
+    return ms <= (queueFull ? MAX_QUEUE_FULL_RETRY_AFTER_MS : MAX_RETRY_AFTER_MS)
+      ? spread(ms)
+      : null;
   }
   if (codes.some((c) => NOT_RESENT.has(c))) {
     return null;
@@ -737,6 +785,40 @@ function serverMessage(rawBody: string): string | undefined {
   return trimmed.length > 300 ? `${trimmed.slice(0, 300)}...` : trimmed;
 }
 
+/**
+ * The error for a write whose answer does not show it happened (no memory id, no "deleted"): never report it as done.
+ * @param what What was asked, e.g. "the save"
+ * @param missing What the answer lacks
+ */
+export function notConfirmed(what: string, missing: string): PiyAPIError {
+  return new PiyAPIError(
+    200,
+    'NOT_CONFIRMED',
+    `The server did not confirm ${what}: its answer has no ${missing}. Treat it as not done.`,
+    'Check that PIYAPI_BASE_URL is the PiyAPI API, then look for the memory with search_memories before trying again.'
+  );
+}
+
+/**
+ * The list an answer must hold, or an error: a missing list read as "no memories" would tell the model that nothing is
+ * stored, when something other than PiyAPI answered.
+ * @param result The answer
+ * @param key The list's field
+ */
+export function listIn(result: unknown, key: string): Array<Record<string, unknown>> {
+  const list =
+    result && typeof result === 'object' ? (result as Record<string, unknown>)[key] : undefined;
+  if (!Array.isArray(list)) {
+    throw new PiyAPIError(
+      200,
+      'NOT_PIYAPI',
+      `The answer holds no list of ${key}, so it is probably not from PiyAPI. Do not conclude that nothing is stored.`,
+      'Check that PIYAPI_BASE_URL is the PiyAPI API.'
+    );
+  }
+  return list as Array<Record<string, unknown>>;
+}
+
 // ─── Main Request Function ───────────────────────────────────────────
 
 export async function apiRequest(
@@ -780,10 +862,16 @@ export async function apiRequest(
 
   const maxRetries = options?.skipRetry ? 0 : MAX_RETRIES;
   const replaySafe = options?.replaySafe ?? isReplaySafe(method, cleanPath, body, headers);
+  const readsOnly = method === 'GET' || READ_POSTS.test(cleanPath.split('?')[0]);
   const signal = options?.signal ?? requestSignal.getStore()?.signal;
-  // A wait longer than MAX_RETRY_AFTER_MS (EMBEDDING_QUEUE_FULL's 30 s) is made once per request, so one tool call is
-  // not held for minutes (MCP clients commonly give up on a request after 60 s).
+  // A Retry-After longer than MAX_RETRY_AFTER_MS (EMBEDDING_QUEUE_FULL's 30 s) is waited once per request, and all
+  // waits together stay within MAX_TOTAL_WAIT_MS, so one tool call is not held for minutes (MCP clients commonly give
+  // up on a request after 60 s).
   let longWaitUsed = false;
+  let waited = 0;
+  // A replay-safe request on a short route is resent once after a timeout (the SDK resends replay-safe requests after
+  // a timeout too); a second timeout, or a heavy route's first, goes to the caller.
+  let timeoutResent = false;
 
   const timeoutError = () =>
     new PiyAPIError(
@@ -801,6 +889,16 @@ export async function apiRequest(
       'NETWORK_ERROR',
       `Network error connecting to ${cleanBaseUrl}: ${(error as Error).message}`,
       'Check your network connectivity and PIYAPI_BASE_URL configuration.',
+      requestId,
+      method,
+      cleanPath
+    );
+  const notPiyAPI = (status: number, what: string) =>
+    new PiyAPIError(
+      status,
+      'NOT_PIYAPI',
+      `${method} ${cleanPath}: ${what}, so it did not come from PiyAPI. Treat this as not done.`,
+      `Something else answers at ${cleanBaseUrl}: a network sign-in page, a proxy or firewall, or a wrong PIYAPI_BASE_URL. Open that address in a browser to see what it is.`,
       requestId,
       method,
       cleanPath
@@ -836,27 +934,66 @@ export async function apiRequest(
         ...(requestBody && { body: requestBody }),
       };
 
-      const response = await fetch(url, fetchOptions);
-
+      const response = await fetchOwn(url, fetchOptions);
       // Success: 2xx
       if (response.ok) {
+        const text = response.status === 204 ? '' : await response.text();
+        const who = isOwnAnswer(response, requestId)
+          ? 'piyapi'
+          : await whoAnswers(cleanBaseUrl, config.apiKey, generateRequestId(), controller.signal);
+        if (who !== 'piyapi' && signal?.aborted) {
+          throw cancelledError();
+        }
+        if (who === 'other') {
+          throw notPiyAPI(
+            response.status,
+            `the ${response.status} answer does not carry this request's id, and the server did not show that it is PiyAPI`
+          );
+        }
+        if (who === 'unknown') {
+          throw new PiyAPIError(
+            response.status,
+            'NOT_CONFIRMED',
+            `${method} ${cleanPath} was answered with ${response.status}, but not in a way that shows PiyAPI answered. ${readsOnly ? 'The answer was not used.' : 'It is not known whether this was done.'}`,
+            `Something on the way to PiyAPI drops the X-Request-ID header, and PiyAPI could not be asked just now. ${readsOnly ? 'Try again in a moment.' : 'Look whether it was done (search_memories) before you repeat it.'}`,
+            requestId,
+            method,
+            cleanPath
+          );
+        }
         if (response.status === 204) {
           return { success: true };
         }
-
-        const text = await response.text();
-        if (!text || text.trim() === '') {
-          return { success: true };
+        if (text.trim() === '') {
+          throw notPiyAPI(response.status, `the ${response.status} answer was empty`);
         }
-
+        let answer: unknown;
         try {
-          return JSON.parse(text);
+          answer = JSON.parse(text);
         } catch {
-          return { content: text };
+          return { content: text }; // a citation export
         }
+        noteApiIgnored(answer);
+        return answer;
       }
 
-      const errorText = await response.text();
+      let errorText = await response.text();
+      // An error PiyAPI did not write (a firewall's 403 page, a parked domain's 405, another server's JSON): its text
+      // never reaches the model, and "check your API key" would be the wrong advice. 408, 425, 429 and 5xx keep their
+      // own handling: a proxy in front of PiyAPI answers those too, and they are retried.
+      if (!isOwnAnswer(response, requestId, errorText)) {
+        if (response.status < 500 && ![408, 413, 425, 429].includes(response.status)) {
+          throw notPiyAPI(
+            response.status,
+            `the ${response.status} answer does not carry this request's id`
+          );
+        }
+        if (!errorText.trim().startsWith('<')) {
+          errorText = JSON.stringify({
+            message: `Something on the way to PiyAPI answered ${response.status}`,
+          });
+        }
+      }
       const retryAfterHeader = response.headers.get('retry-after');
       let error = parseErrorResponse(
         response.status,
@@ -886,9 +1023,15 @@ export async function apiRequest(
         attempt < maxRetries
           ? retryDelayMs(response.status, serverCode, retryAfterHeader, attempt, replaySafe)
           : null;
-      if (delay !== null && delay > MAX_RETRY_AFTER_MS) {
+      if (
+        delay !== null &&
+        (retryAfterSeconds(retryAfterHeader) ?? 0) * 1000 > MAX_RETRY_AFTER_MS
+      ) {
         delay = longWaitUsed ? null : delay;
         longWaitUsed = true;
+      }
+      if (delay !== null && waited + delay > MAX_TOTAL_WAIT_MS) {
+        delay = null;
       }
       if (delay === null) {
         throw error;
@@ -897,30 +1040,46 @@ export async function apiRequest(
       if (error instanceof PiyAPIError) {
         throw error;
       }
+      if (error instanceof RefusedRedirect) {
+        throw notPiyAPI(
+          error.status,
+          `the ${error.status} answer pointed to ${error.host || 'no valid address'}, which was not followed`
+        );
+      }
       if (signal?.aborted) {
         throw cancelledError();
       }
-      // TIMEOUT HANDLING: NEVER RETRY TIMEOUTS (Prevents cascading DoS storms)
+      // A timeout: the request may have run, and a timed-out server is often an overloaded one. Resent once, with
+      // backoff, only when sending it twice does no harm and a second wait fits what the MCP client waits.
       if (isAbortError(error)) {
-        throw timeoutError();
-      }
-      // Network connection errors (Node undici fetch, DNS, socket drop)
-      if (!isNetworkError(error)) {
+        delay =
+          replaySafe && !timeoutResent && attempt < maxRetries && timeoutMs <= TIMEOUT_RESEND_MAX_MS
+            ? backoffMs(attempt)
+            : null;
+        if (delay === null || waited + delay > MAX_TOTAL_WAIT_MS) {
+          throw timeoutError();
+        }
+        timeoutResent = true;
+      } else if (!isNetworkError(error)) {
         // Unknown fatal error — don't retry
         throw error;
-      }
-      // A refused connection never reached the server. A dropped one may have run the request (and a failed body
-      // read follows a response), so it is resent only when that does no harm.
-      delay =
-        attempt < maxRetries && (replaySafe || isConnectFailure(error)) ? backoffMs(attempt) : null;
-      if (delay === null) {
-        throw networkError(error);
+      } else {
+        // A refused connection never reached the server. A dropped one may have run the request (and a failed body
+        // read follows a response), so it is resent only when that does no harm.
+        delay =
+          attempt < maxRetries && (replaySafe || isConnectFailure(error))
+            ? backoffMs(attempt)
+            : null;
+        if (delay === null || waited + delay > MAX_TOTAL_WAIT_MS) {
+          throw networkError(error);
+        }
       }
     } finally {
       clearTimeout(timeoutHandle);
       signal?.removeEventListener('abort', onCancel);
     }
 
+    waited += delay;
     await sleep(delay, signal);
   }
 }

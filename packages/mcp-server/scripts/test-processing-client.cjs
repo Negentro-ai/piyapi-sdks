@@ -13,6 +13,7 @@
  *   request's own X-PiyAPI-Client, else an app User-Agent, never a runtime one such as "node".
  */
 
+require('./lib/echo-request-id.cjs'); // the stand-in API returns each request's id, as PiyAPI does
 const assert = require('assert');
 const http = require('http');
 const path = require('path');
@@ -46,6 +47,7 @@ function startApi() {
           client: req.headers['x-piyapi-client'],
           channel: req.headers['x-piyapi-channel'],
           ua: req.headers['user-agent'],
+          body: body && JSON.parse(body),
         });
         const send = (status, json) => {
           res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -145,7 +147,7 @@ function startHttpMcp(apiPort, port) {
       ...process.env,
       PIYAPI_API_KEY: 'sk_test_process',
       PIYAPI_BASE_URL: `http://127.0.0.1:${apiPort}`,
-      PIYAPI_MCP_PROFILE: '',
+      PIYAPI_MCP_PROFILE: 'full',
       PIYAPI_MCP_TOOLS: '',
       PIYAPI_OAUTH_ISSUER: '',
       PIYAPI_MCP_ALLOWED_HOSTS: '',
@@ -172,7 +174,7 @@ async function run() {
   const apiPort = api.address().port;
   process.env.PIYAPI_BASE_URL = `http://127.0.0.1:${apiPort}`;
   process.env.PIYAPI_API_KEY = 'sk_test_inprocess';
-  process.env.PIYAPI_MCP_PROFILE = '';
+  process.env.PIYAPI_MCP_PROFILE = 'full';
   process.env.PIYAPI_MCP_TOOLS = '';
   const { handleToolCall, TOOLS, toolScope } = require('../dist/index.js');
   const { clientHeaderValue, withClient } = require('../dist/api-client.js');
@@ -187,6 +189,66 @@ async function run() {
     assert.strictEqual(pending.processing.searchable, 'keyword_only');
     assert.match(pending.processing.note, /Keyword search finds this memory now/);
     assert.match(pending.processing.note, /memory_status/, 'full profile names memory_status');
+  }
+  console.log('  [PASS]');
+
+  console.log("Test 1b: store_memory saves the user's own words after the note, once");
+  {
+    const saved = async (args) => {
+      await call('store_memory', args);
+      return lastCall((c) => c.method === 'POST').body.content;
+    };
+    const said = 'Kibo sees Dr. Lin on 4 May,\n  not the 3rd.';
+    assert.strictEqual(
+      await saved({ content: 'Vet visit moved', user_said: said }),
+      `Vet visit moved\n\n${said}`
+    );
+    assert.strictEqual(
+      await saved({ content: `Vet: ${said.replace(/\s+/g, ' ')}`, user_said: said }),
+      `Vet: ${said.replace(/\s+/g, ' ')}`,
+      'words the note already holds are not repeated'
+    );
+    assert.strictEqual(await saved({ content: 'Dr. Lin on 4 May', user_said: said }), said);
+    for (const none of ['', '  ', undefined, null, 7]) {
+      assert.strictEqual(
+        await saved({ content: 'found in the code', user_said: none }),
+        'found in the code'
+      );
+    }
+    await assert.rejects(call('store_memory', { user_said: said }), /Content/);
+    // The words never make a save fail: cut at 2,000 characters (never inside an emoji), left out of a full note.
+    assert.strictEqual(
+      await saved({ content: 'log pasted', user_said: `${'w'.repeat(1999)}😀tail` }),
+      `log pasted\n\n${'w'.repeat(1999)}😀`
+    );
+    const full = 'a'.repeat(249_990);
+    assert.strictEqual(await saved({ content: full, user_said: 'b'.repeat(20) }), full);
+
+    // AGT-16: a note that only turns the user's sentence round is the same fact, and was kept twice in one memory.
+    const nuts = "I'm allergic to peanuts";
+    assert.strictEqual(
+      await saved({ content: 'User is allergic to peanuts.', user_said: nuts }),
+      nuts,
+      'the same fact in other letters is stored once'
+    );
+    const fuller = 'The user is allergic to peanuts, and carries an EpiPen.';
+    assert.strictEqual(await saved({ content: fuller, user_said: nuts }), fuller);
+    // Anything the other text does not say keeps both: a number, a sign, a "not", a tense, an order.
+    for (const [note, words] of [
+      ['User is allergic to peanuts, ate one on 4 May', 'allergic to peanuts since 2019'],
+      ['Rent is €450 a month', 'rent is $450'],
+      ['User does not eat meat', 'I eat meat'],
+      ['User is a nurse at Apollo', 'I was a nurse'],
+      ['User moved from Pune to Delhi in May', 'I moved from Delhi to Pune'],
+      ['Dog ate. User lives in Pune and has three cats and a fish', 'dog fish'],
+      ['वह दान देता है रोज़', 'दिन'],
+    ]) {
+      assert.strictEqual(
+        await saved({ content: note, user_said: words }),
+        `${note}\n\n${words}`,
+        words
+      );
+    }
   }
   console.log('  [PASS]');
 

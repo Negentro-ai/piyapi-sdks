@@ -6,10 +6,14 @@
  * Reads, context-only /ask and memory creates with an Idempotency-Key (single and batch, since 2026-11-28 for
  * batches) keep their retries. Also: EMBEDDING_QUEUE_FULL is
  * resent like SERVER_BUSY, 503 SEARCH_TIMEOUT (fuzzy search) is never resent and keeps its code, a 401 keeps the
- * server's reason, and a cancelled tool call aborts its request.
+ * server's reason, and a cancelled tool call aborts its request. REL-33 (21 Dec 2026, as packages/sdk resendPlan.ts):
+ * a refusal waits its Retry-After plus random jitter (up to as long again, at most 5 s), all waits of one request stay
+ * within 45 s, a replay-safe request on a short route is resent once after a timeout, and POST /check (without
+ * use_judge) and POST /memories/:id/replaces are replay-safe.
  * fetch is stubbed: no network.
  * Loads the built ../dist, so run `npm run build` (tsc) first.
  */
+require('./lib/echo-request-id.cjs'); // the stand-in API returns each request's id, as PiyAPI does
 const assert = require('assert');
 
 // A fake key and an unroutable base URL, so nothing real is ever used even if the stub were bypassed.
@@ -17,6 +21,7 @@ process.env.PIYAPI_API_KEY = 'sk_test_fake';
 delete process.env.PIYAPI_KEY;
 process.env.PIYAPI_BASE_URL = 'http://mock.invalid';
 delete process.env.PIYAPI_MCP_PURPOSE;
+process.env.PIYAPI_MCP_PROFILE = 'full'; // ask_memory is not among the core tools
 
 const {
   apiRequest,
@@ -192,16 +197,28 @@ async function run() {
   assert.strictEqual(isReplaySafe('POST', '/kg/ingest', {}, withKey), false);
   assert.strictEqual(isReplaySafe('POST', '/context/retrieve', { query: 'q' }), true);
   assert.strictEqual(isReplaySafe('POST', '/context/retrieve', { query: 'q', delta: true }), false);
+  // /check is a read (src/routes/check.routes.ts); use_judge spends model calls, so that one is sent once.
+  assert.strictEqual(isReplaySafe('POST', '/check', { statement: 's' }), true);
+  assert.strictEqual(isReplaySafe('POST', '/check', { statement: 's', use_judge: true }), false);
+  assert.strictEqual(isReplaySafe('POST', '/check', { statement: 's', useJudge: true }), false);
+  // Idempotent: memories already replaced come back as skipped (src/routes/memoryReplaces.ts).
+  assert.strictEqual(
+    isReplaySafe('POST', '/memories/abc/replaces', { replaces: { id: 'x' } }),
+    true
+  );
+  assert.strictEqual(isReplaySafe('POST', '/memories/abc/rollback', { version: 1 }), false);
   assert.strictEqual(retryDelayMs(503, 'SERVICE_UNAVAILABLE', '1', 0, false), null);
-  assert.strictEqual(retryDelayMs(503, 'SERVER_BUSY', '2', 0, false), 2000);
-  assert.strictEqual(retryDelayMs(409, 'IDEMPOTENCY_IN_PROGRESS', '1', 0, false), 1000);
+  const between = (ms, lo, hi, what) =>
+    assert.ok(ms !== null && ms >= lo && ms <= hi, `${what}: ${ms} not in ${lo}-${hi}`);
+  between(retryDelayMs(503, 'SERVER_BUSY', '2', 0, false), 2000, 4000, 'busy 2 s');
+  between(retryDelayMs(409, 'IDEMPOTENCY_IN_PROGRESS', '1', 0, false), 1000, 2000, 'in progress');
   assert.strictEqual(retryDelayMs(409, 'CONFLICT', '1', 0, true), null);
   assert.strictEqual(retryDelayMs(429, 'RATE_LIMIT_EXCEEDED', '16', 0, true), null);
   assert.ok(retryDelayMs(500, 'INTERNAL_ERROR', null, 0, true) > 0);
   // Fuzzy search: SEARCH_TIMEOUT is not resent even for a read; FUZZY_SEARCH_BUSY waits its Retry-After.
   assert.strictEqual(retryDelayMs(503, 'SEARCH_TIMEOUT', null, 0, true), null);
   assert.strictEqual(retryDelayMs(503, 'SEARCH_TIMEOUT', '5', 0, true), null);
-  assert.strictEqual(retryDelayMs(429, 'FUZZY_SEARCH_BUSY', '1', 0, true), 1000);
+  between(retryDelayMs(429, 'FUZZY_SEARCH_BUSY', '1', 0, true), 1000, 2000, 'fuzzy busy');
   assert.strictEqual(serverErrorCode('{"error":"SERVER_BUSY","retryAfter":2}'), 'SERVER_BUSY');
   assert.strictEqual(
     serverErrorCode('{"error":{"code":"RATE_LIMITED"},"code":"X_BUDGET_EXCEEDED"}'),
@@ -226,8 +243,8 @@ async function run() {
     },
     headers: { 'Retry-After': retryAfter },
   });
-  assert.strictEqual(retryDelayMs(503, 'EMBEDDING_QUEUE_FULL', '30', 0, false), 30000);
-  assert.strictEqual(retryDelayMs(429, 'EMBEDDING_QUEUE_FULL', '30', 0, false), 30000);
+  between(retryDelayMs(503, 'EMBEDDING_QUEUE_FULL', '30', 0, false), 30000, 35000, 'queue full');
+  between(retryDelayMs(429, 'EMBEDDING_QUEUE_FULL', '30', 0, false), 30000, 35000, 'queue 429');
   assert.strictEqual(retryDelayMs(503, 'EMBEDDING_QUEUE_FULL', '31', 0, false), null);
   assert.strictEqual(
     retryDelayMs(503, 'SERVER_BUSY', '30', 0, false),
@@ -235,7 +252,10 @@ async function run() {
     'busy keeps its 15 s cap'
   );
   // Nothing ran: resent, not failed at once (batch_create is also replay-safe now, so this holds either way).
-  calls = stub(queueFull('0'), { status: 201, body: { memories: [{ id: 'm1' }] } });
+  calls = stub(queueFull('0'), {
+    status: 201,
+    body: { successful: [{ id: 'm1' }], failed: [], summary: { total: 1, successful: 1 } },
+  });
   await handleToolCall('batch_create', { memories: [{ content: 'one' }] });
   assert.strictEqual(calls.length, 2, 'batch_create resent after EMBEDDING_QUEUE_FULL');
   assert.strictEqual(calls[0].url, calls[1].url);
@@ -246,7 +266,7 @@ async function run() {
   const realSetTimeout = global.setTimeout;
   const waits = [];
   global.setTimeout = (fn, ms, ...rest) => {
-    if (ms === 30000) {
+    if (ms >= 30000 && ms <= 35000) {
       waits.push(ms);
       return realSetTimeout(fn, 0, ...rest);
     }
@@ -264,7 +284,7 @@ async function run() {
   }
   assert.ok(err instanceof PiyAPIError);
   assert.strictEqual(calls.length, 2, 'one 30 s wait per request, then the error');
-  assert.deepStrictEqual(waits, [30000]);
+  assert.strictEqual(waits.length, 1, 'one 30 s wait (plus jitter)');
   assert.strictEqual(err.statusCode, 503);
   assert.strictEqual(err.code, 'EMBEDDING_QUEUE_FULL');
   assert.strictEqual(err.retryAfter, 30);
@@ -302,14 +322,18 @@ async function run() {
   );
   assert.match(err.message, /expired on 2026-11-01/);
   global.fetch = async () =>
-    new Response('<html><body>401 Authorization Required</body></html>', { status: 401 });
+    new Response('<html><body>401 Authorization Required</body></html>', {
+      status: 401,
+      headers: { 'X-Request-ID': 'a-proxy-of-its-own' },
+    });
   err = await apiRequest('GET', '/memories').then(
     () => null,
     (e) => e
   );
-  assert.strictEqual(err.message, 'Unauthorized', 'a proxy page says nothing useful');
+  assert.strictEqual(err.code, 'NOT_PIYAPI', 'a page is not called a bad key');
+  assert.ok(!/Authorization Required/.test(JSON.stringify(err.toJSON())), 'its text is left out');
   console.log(
-    '  [PASS] server message kept, PIYAPI_API_KEY hint kept, proxy page -> "Unauthorized"'
+    '  [PASS] server message kept, PIYAPI_API_KEY hint kept, a page is not PiyAPI refusing the key'
   );
 
   console.log('\nTest 8: client cancellation aborts the request and stops retrying (audit D6)');
@@ -411,6 +435,158 @@ async function run() {
     'the server aborted its API request on notifications/cancelled'
   );
   console.log('  [PASS] the in-flight API request is aborted when the client cancels');
+
+  console.log('\nTest 10: REL-33 jitter, wait budget, timeouts, /check and /replaces');
+  {
+    // Jitter: the same refusal gives different waits, never less than Retry-After, never more than it plus 5 s.
+    const samples = Array.from({ length: 200 }, () =>
+      retryDelayMs(429, 'RATE_LIMIT_EXCEEDED', '10', 0, true)
+    );
+    assert.ok(
+      samples.every((ms) => ms >= 10000 && ms <= 15000),
+      'Retry-After 10 s: 10-15 s'
+    );
+    assert.ok(
+      new Set(samples.map((ms) => Math.round(ms))).size > 50,
+      'waits are spread, not one instant'
+    );
+    const small = Array.from({ length: 200 }, () =>
+      retryDelayMs(503, 'SERVER_BUSY', '1', 0, false)
+    );
+    assert.ok(
+      small.every((ms) => ms >= 1000 && ms <= 2000),
+      'Retry-After 1 s: 1-2 s'
+    );
+    // The cap is on what the server asked for, as before: 15 s is waited (with jitter), 16 s goes back.
+    between(retryDelayMs(503, 'SERVER_BUSY', '15', 0, false), 15000, 20000, 'busy 15 s');
+    assert.strictEqual(retryDelayMs(503, 'SERVER_BUSY', '16', 0, false), null);
+
+    // The waits of one request stay within 45 s: busy 15 s refusals are waited twice (30-40 s), not three times.
+    const real = global.setTimeout;
+    const asked = [];
+    global.setTimeout = (fn, ms, ...rest) => {
+      if (ms >= 1000) {
+        asked.push(ms);
+        return real(fn, 0, ...rest);
+      }
+      return real(fn, ms, ...rest);
+    };
+    try {
+      calls = stub({
+        status: 503,
+        body: { error: 'SERVER_BUSY' },
+        headers: { 'Retry-After': '15' },
+      });
+      const busy = await apiRequest('GET', '/memories', undefined, { timeoutMs: 999 }).then(
+        () => null,
+        (e) => e
+      );
+      assert.ok(busy instanceof PiyAPIError && busy.statusCode === 503, String(busy));
+      assert.ok(calls.length >= 2 && calls.length <= 3, `attempts ${calls.length}`);
+      const waitsTotal = asked.reduce((a, b) => a + b, 0);
+      assert.ok(waitsTotal <= 45000, `waited ${waitsTotal} ms in all`);
+      assert.ok(
+        asked.every((ms) => ms >= 15000 && ms <= 20000),
+        JSON.stringify(asked)
+      );
+    } finally {
+      global.setTimeout = real;
+    }
+
+    // A timeout: a replay-safe read on a short route is resent once; the second timeout goes to the caller.
+    const timeouts = [];
+    const hang = () => {
+      global.fetch = (url, init) =>
+        new Promise((resolve, reject) => {
+          timeouts.push({ url: String(url), body: init.body ? JSON.parse(init.body) : undefined });
+          init.signal.addEventListener('abort', () =>
+            reject(Object.assign(new Error('This operation was aborted'), { name: 'AbortError' }))
+          );
+        });
+    };
+    hang();
+    err = await apiRequest('POST', '/search/hybrid', { query: 'q' }, { timeoutMs: 30 }).then(
+      () => null,
+      (e) => e
+    );
+    assert.strictEqual(err.code, 'TIMEOUT');
+    assert.strictEqual(timeouts.length, 2, 'a read is resent once after a timeout');
+    // Then it answers: the resend's answer is returned.
+    let n = 0;
+    global.fetch = (url, init) => {
+      n++;
+      if (n === 1) {
+        return new Promise((_, reject) =>
+          init.signal.addEventListener('abort', () =>
+            reject(Object.assign(new Error('This operation was aborted'), { name: 'AbortError' }))
+          )
+        );
+      }
+      return Promise.resolve(new Response(JSON.stringify({ results: [] }), { status: 200 }));
+    };
+    assert.deepStrictEqual(
+      await apiRequest('POST', '/search/hybrid', { query: 'q' }, { timeoutMs: 30 }),
+      { results: [] }
+    );
+    assert.strictEqual(n, 2);
+    // Never resent after a timeout: an answer (may have run, paid), a write without a key, a judged /check.
+    for (const [method, path, body, headers] of [
+      ['POST', '/ask', { query: 'q' }],
+      ['POST', '/kg/ingest', { text: 'x' }],
+      ['POST', '/check', { statement: 's', use_judge: true }],
+    ]) {
+      timeouts.length = 0;
+      hang();
+      err = await apiRequest(method, path, body, { timeoutMs: 30, headers }).then(
+        () => null,
+        (e) => e
+      );
+      assert.strictEqual(err.code, 'TIMEOUT', path);
+      assert.strictEqual(timeouts.length, 1, `${path} sent once`);
+    }
+    // A heavy route (its timeout over 30 s) is not resent: a second full wait outlasts the MCP client. Its timer is
+    // shortened here by replacing setTimeout for the request's 60 s timer only.
+    timeouts.length = 0;
+    hang();
+    global.setTimeout = (fn, ms, ...rest) => real(fn, ms === 60000 ? 20 : ms, ...rest);
+    try {
+      err = await apiRequest('POST', '/context/retrieve', { query: 'q' }).then(
+        () => null,
+        (e) => e
+      );
+    } finally {
+      global.setTimeout = real;
+    }
+    assert.strictEqual(err.code, 'TIMEOUT');
+    assert.strictEqual(
+      timeouts.length,
+      1,
+      '/context/retrieve (60 s) is not resent after a timeout'
+    );
+
+    // check_before_acting: resent after a 502 when model-free, sent once when judged.
+    calls = stub(
+      { status: 502, body: { error: 'BAD_GATEWAY' } },
+      { status: 200, body: { conflicts: [] } }
+    );
+    await handleToolCall('check_before_acting', { statement: 'ship friday' });
+    assert.strictEqual(calls.length, 2, 'a model-free /check is a read');
+    calls = stub(
+      { status: 502, body: { error: 'BAD_GATEWAY' } },
+      { status: 200, body: { conflicts: [] } }
+    );
+    await rejects(
+      handleToolCall('check_before_acting', { statement: 'ship friday', use_judge: true }),
+      502
+    );
+    assert.strictEqual(calls.length, 1, 'a judged /check is sent once');
+    calls = stub({ status: 503, body: { error: 'X' } }, { status: 200, body: { replaced: {} } });
+    await apiRequest('POST', '/memories/m1/replaces', { replaces: { id: 'm0' } });
+    assert.strictEqual(calls.length, 2, '/memories/:id/replaces is resent');
+  }
+  console.log(
+    '  [PASS] jittered Retry-After, 45 s wait budget, one timeout resend for short reads, /check and /replaces'
+  );
 
   assert.ok(global.fetch !== undefined);
   console.log('\n[PASS] ALL RETRY-POLICY TESTS PASSED\n');

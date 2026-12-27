@@ -1,6 +1,6 @@
 {
   "name": "piyapi-memory",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "description": "Long-term memory for Claude Code through PiyAPI: recall decisions, preferences and project facts across sessions, and save new ones.",
   "author": {
     "name": "PiyAPI",
@@ -72,7 +72,7 @@
     "prompt_recall": {
       "type": "boolean",
       "title": "Recall on every prompt",
-      "description": "Search memory for each prompt and add the top matches. Adds up to 3 seconds and a few hundred tokens per prompt.",
+      "description": "Ask memory for each prompt and add the notes the session has not seen. Adds up to 3 seconds and 2,400 tokens per prompt.",
       "default": false,
       "required": false
     },

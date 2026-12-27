@@ -11,14 +11,12 @@
  *
  * Who pays and whose memories: every caller sends its own PiyAPI key (`Authorization: Bearer <key>` or
  * `X-API-Key: <key>`), and each request runs with that key (withApiKey). The process key (PIYAPI_API_KEY) is used for
- * a caller that sends none only when the server listens on loopback (a personal gateway on 127.0.0.1) or
- * PIYAPI_MCP_ALLOW_SHARED_KEY=true. Before 2026-11-01 the SSE mode listened on 0.0.0.0 with the process key and no
+ * a caller that sends none only when the server listens on loopback (a personal gateway on 127.0.0.1) or, on
+ * /mcp only, PIYAPI_MCP_ALLOW_SHARED_KEY=true. Before 2026-11-01 the SSE mode listened on 0.0.0.0 with the process key and no
  * caller check: anyone who could reach the port read and wrote the operator's memories.
  *
- * Browser pages: a request that would use the process key and carries an Origin header is refused unless that origin
- * is listed in PIYAPI_MCP_ALLOWED_ORIGINS. Otherwise any web page could reach a gateway on 127.0.0.1 and use the
- * user's key. The Host header must be a loopback name on a loopback bind (DNS rebinding), or one of
- * PIYAPI_MCP_ALLOWED_HOSTS when that is set.
+ * Browser requests to the MCP transports require an explicit PIYAPI_MCP_ALLOWED_ORIGINS entry.
+ * Host names default to loopback and a concrete bind address. Public proxies set PIYAPI_MCP_ALLOWED_HOSTS.
  *
  * OAuth (ChatGPT, claude.ai connectors; on only when PIYAPI_OAUTH_ISSUER is set, see oauth.ts): /mcp also takes an
  * OAuth access token, which is exchanged for an upstream token per caller. Protected-resource metadata is served at
@@ -63,6 +61,7 @@ export interface HttpServerOptions {
   createServer: (caller?: CallerContext) => Server;
   version: string;
   toolCount: number;
+  resourceCount: number;
   promptCount: number;
   /** Process key; read at request time so tests and restarts see the current environment. */
   processKey?: () => string | undefined;
@@ -72,8 +71,11 @@ export interface HttpServerOptions {
   requiredScope?: (toolName: string) => string | null;
   /** OpenAI's domain-verification token (PIYAPI_OPENAI_APPS_CHALLENGE), read at request time; unset: no such path. */
   openaiAppsChallenge?: () => string | undefined;
-  /** Checks callers' own keys with the API; null: no check. A KeyValidator by default unless PIYAPI_MCP_VALIDATE_KEYS=false. */
+  /** Checks callers' own keys with the API. Only a loopback gateway may disable validation. */
   keyValidator?: KeyValidator | null;
+  /** Legacy SSE limits per process. */
+  maxSseSessions?: number;
+  sseIdleMs?: number;
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost', '[::1]']);
@@ -128,6 +130,9 @@ function decideKey(req: http.IncomingMessage, options: HttpServerOptions): KeyDe
   if (own) {
     return { key: own, shared: false };
   }
+  if (req.headers.authorization !== undefined || req.headers['x-api-key'] !== undefined) {
+    return { error: 401, message: 'Invalid credentials.', headers: API_KEY_CHALLENGE };
+  }
   const shared = (
     options.processKey ?? (() => process.env.PIYAPI_API_KEY || process.env.PIYAPI_KEY)
   )();
@@ -144,37 +149,35 @@ function decideKey(req: http.IncomingMessage, options: HttpServerOptions): KeyDe
       headers: API_KEY_CHALLENGE,
     };
   }
-  const origin = req.headers.origin;
-  if (
-    typeof origin === 'string' &&
-    !listFromEnv('PIYAPI_MCP_ALLOWED_ORIGINS').includes(origin.toLowerCase())
-  ) {
-    return {
-      error: 403,
-      message:
-        "A browser page cannot use this server's own key. Send your own key, or list the origin in PIYAPI_MCP_ALLOWED_ORIGINS.",
-    };
-  }
   return { key: shared, shared: true };
 }
 
 /**
  * The decision for a caller's own key after asking the API whether it works (keyCheck.ts): a refused key gets the 401
- * a missing one gets, with error="invalid_token". The process key, and a key the API could not be asked about, pass.
+ * a missing one gets, with error="invalid_token". Only confirmed caller keys pass. A temporary outage is retryable.
  * @param decision decideKey's decision
  * @param validator The key checker, or null
  * @param oauth OAuth settings, for the challenge
+ * @param fresh Revalidate even a previously accepted caller
  */
 async function checkedKey(
   decision: KeyDecision,
   validator: KeyValidator | null,
-  oauth: OAuthConfig | null | undefined
+  oauth: OAuthConfig | null | undefined,
+  fresh: boolean
 ): Promise<KeyDecision> {
   if (!validator || 'error' in decision || decision.shared) {
     return decision;
   }
-  if ((await validator.check(decision.key)) !== 'invalid') {
-    return decision;
+  const state = await validator.check(decision.key, fresh);
+  if (state === 'valid') return decision;
+  if (state === 'forbidden') return { error: 403, message: 'API key access denied.' };
+  if (state !== 'invalid') {
+    return {
+      error: 503,
+      message: 'API key verification unavailable. Retry shortly.',
+      headers: { 'Retry-After': '3' },
+    };
   }
   const description = 'The PiyAPI API key was refused (wrong, revoked or expired)';
   return {
@@ -242,7 +245,12 @@ async function decideCaller(
       oauth: { scopes: result.scopes, subjectToken: own },
     };
   }
-  const decision = await checkedKey(decideKey(req, options), validator, oauth);
+  const decision = await checkedKey(
+    decideKey(req, options),
+    validator,
+    oauth,
+    !isLoopbackHost(options.host)
+  );
   if ('error' in decision && decision.error === 401 && oauth && !keyFromRequest(req)) {
     return {
       error: 401,
@@ -286,11 +294,16 @@ function missingScopes(
 function hostAllowed(req: http.IncomingMessage, options: HttpServerOptions): boolean {
   const allowed = listFromEnv('PIYAPI_MCP_ALLOWED_HOSTS');
   const host = (req.headers.host || '').toLowerCase();
-  const name = host.startsWith('[') ? host.slice(0, host.indexOf(']') + 1) : host.split(':')[0];
-  if (allowed.length > 0) {
-    return allowed.includes(host) || allowed.includes(name);
-  }
-  return isLoopbackHost(options.host) ? LOOPBACK_HOSTS.has(name) : true;
+  // Require a single authority. A wildcard listen address is not a public hostname.
+  const match = /^(\[[\da-f:]+\]|[a-z0-9.-]+)(?::\d{1,5})?$/.exec(host);
+  if (!match) return false;
+  const name = match[1];
+  if (allowed.length > 0) return allowed.includes(host) || allowed.includes(name);
+  const bind = options.host.toLowerCase();
+  return (
+    LOOPBACK_HOSTS.has(name) ||
+    (bind !== '0.0.0.0' && bind !== '::' && (name === bind || name === '[' + bind + ']'))
+  );
 }
 
 function sendJson(
@@ -349,27 +362,55 @@ function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
  * @param options Where to listen and how to build MCP servers
  */
 export async function startHttpServer(options: HttpServerOptions): Promise<http.Server> {
+  const maxSessions = options.maxSseSessions ?? 256;
+  const idleMs = options.sseIdleMs ?? 15 * 60_000;
+  if (
+    !Number.isSafeInteger(maxSessions) ||
+    maxSessions < 1 ||
+    !Number.isSafeInteger(idleMs) ||
+    idleMs < 1 ||
+    idleMs > 2_147_483_647
+  ) {
+    throw new RangeError('Invalid SSE session limits');
+  }
+  const local = isLoopbackHost(options.host);
   const sseSessions = new Map<
     string,
-    { server: Server; transport: SSEServerTransport; key: string }
+    {
+      transport: SSEServerTransport;
+      key: string;
+      shared: boolean;
+      idle: NodeJS.Timeout;
+      close: () => void;
+    }
   >();
   const oauth = options.oauth ?? null;
   const exchanger = oauth ? new TokenExchanger(oauth) : null;
   const validator =
-    options.keyValidator !== undefined
-      ? options.keyValidator
-      : keyChecksEnabled()
-        ? new KeyValidator()
-        : null;
+    options.keyValidator ??
+    (local && (options.keyValidator === null || !keyChecksEnabled()) ? null : new KeyValidator());
+  const origins = listFromEnv('PIYAPI_MCP_ALLOWED_ORIGINS');
 
   const httpServer = http.createServer(async (req, res) => {
-    const url = new URL(
-      req.url || '/',
-      `http://${req.headers.host || `${options.host}:${options.port}`}`
-    );
-
-    // CORS for callers that bring their own key; a page using the process key is refused in decideKey.
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    if (!hostAllowed(req, options)) {
+      rpcError(res, 403, 'Host is not allowed (PIYAPI_MCP_ALLOWED_HOSTS).');
+      return;
+    }
+    let url: URL;
+    try {
+      url = new URL(req.url || '/', 'http://localhost');
+    } catch {
+      rpcError(res, 400, 'Invalid request URL.');
+      return;
+    }
+    const origin = req.headers.origin;
+    const isTransport = ['/mcp', '/sse', '/messages'].includes(url.pathname);
+    if (isTransport && origin !== undefined && !origins.includes(origin.toLowerCase())) {
+      rpcError(res, 403, 'Origin is not allowed (PIYAPI_MCP_ALLOWED_ORIGINS).');
+      return;
+    }
+    res.setHeader('Access-Control-Allow-Origin', isTransport && origin ? origin : '*');
+    if (isTransport) res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
@@ -380,15 +421,6 @@ export async function startHttpServer(options: HttpServerOptions): Promise<http.
       res.writeHead(204).end();
       return;
     }
-    if (!hostAllowed(req, options)) {
-      rpcError(
-        res,
-        403,
-        `Host "${req.headers.host ?? ''}" is not allowed (PIYAPI_MCP_ALLOWED_HOSTS).`
-      );
-      return;
-    }
-
     try {
       // Protected-resource metadata (RFC 9728), only when OAuth is on: without an authorization server it would send
       // clients into a sign-in that cannot work.
@@ -499,51 +531,92 @@ export async function startHttpServer(options: HttpServerOptions): Promise<http.
           );
           return;
         }
-        const decision = await checkedKey(decideKey(req, options), validator, oauth);
+        if (!local && !own) {
+          rpcError(res, 401, 'A caller key is required for hosted SSE.', API_KEY_CHALLENGE);
+          return;
+        }
+        const decision = await checkedKey(decideKey(req, options), validator, oauth, true);
         if ('error' in decision) {
           rpcError(res, decision.error, decision.message, decision.headers ?? {});
           return;
         }
+        if (res.destroyed) return;
+        // No await between checking capacity and reserving a slot.
+        if (sseSessions.size >= maxSessions) {
+          rpcError(res, 503, 'SSE session capacity reached.', { 'Retry-After': '5' });
+          return;
+        }
         const transport = new SSEServerTransport('/messages', res);
         const server = options.createServer();
-        sseSessions.set(transport.sessionId, { server, transport, key: decision.key });
-        const cleanup = async () => {
-          if (sseSessions.delete(transport.sessionId)) {
-            await server.close().catch(() => undefined);
-          }
+        const close = () => {
+          if (!sseSessions.delete(transport.sessionId)) return;
+          clearTimeout(idle);
+          void server.close().catch(() => res.destroy());
         };
-        req.on('close', cleanup);
-        res.on('close', cleanup);
+        const idle = setTimeout(close, idleMs).unref();
+        sseSessions.set(transport.sessionId, {
+          transport,
+          key: decision.key,
+          shared: decision.shared,
+          idle,
+          close,
+        });
+        res.once('close', close);
         try {
           await withApiKey(decision.key, () => server.connect(transport));
-        } catch (err) {
-          await cleanup();
-          console.error('[PiyAPI MCP SSE Error] Session connection failed:', err);
+        } catch {
+          close();
+          rpcError(res, 500, 'Session connection failed.');
         }
         return;
       }
 
       if (url.pathname === '/messages' && req.method === 'POST') {
-        const sessionId = url.searchParams.get('sessionId');
-        const session = sessionId ? sseSessions.get(sessionId) : undefined;
-        if (!session) {
-          sendJson(res, 404, { error: 'Session not found or expired', sessionId });
+        const decision = decideKey(req, options);
+        if ('error' in decision) {
+          rpcError(res, decision.error, decision.message, decision.headers ?? {});
           return;
         }
-        const own = keyFromRequest(req);
-        if (own && isOAuthAccessToken(own)) {
+        if (decision.shared && !local) {
+          rpcError(res, 401, 'A caller key is required for hosted SSE.', API_KEY_CHALLENGE);
+          return;
+        }
+        if (isOAuthAccessToken(decision.key)) {
+          rpcError(res, 400, 'OAuth access tokens work on /mcp only.');
+          return;
+        }
+        const sessionId = url.searchParams.get('sessionId') ?? '';
+        const session = sseSessions.get(sessionId);
+        if (!session) {
+          sendJson(res, 404, { error: 'Session not found or expired' });
+          return;
+        }
+        // Never fall back to a session credential. Only a local process-key session can omit the key.
+        if (decision.shared !== session.shared || decision.key !== session.key) {
           rpcError(
             res,
-            400,
-            'OAuth access tokens work on /mcp (Streamable HTTP) only; /sse takes PiyAPI API keys.'
+            decision.shared ? 401 : 403,
+            'This session requires its original credential.'
           );
           return;
         }
-        if (own && own !== session.key) {
-          rpcError(res, 403, 'This session was opened with a different API key.');
+        const checked = await checkedKey(decision, validator, oauth, true);
+        if ('error' in checked) {
+          if (checked.error === 401 || checked.error === 403) session.close();
+          rpcError(res, checked.error, checked.message, checked.headers ?? {});
           return;
         }
-        await withApiKey(session.key, () => session.transport.handlePostMessage(req, res));
+        if (sseSessions.get(sessionId) !== session) {
+          sendJson(res, 404, { error: 'Session not found or expired' });
+          return;
+        }
+        await withApiKey(checked.key, () => session.transport.handlePostMessage(req, res), {
+          onUnauthorized: () => {
+            validator?.forget(checked.key);
+            session.close();
+          },
+        });
+        if (res.statusCode === 202 && sseSessions.has(sessionId)) session.idle.refresh();
         return;
       }
 
@@ -573,7 +646,7 @@ export async function startHttpServer(options: HttpServerOptions): Promise<http.
           transports: ['streamable-http', 'sse'],
           active_sessions: sseSessions.size,
           tools: options.toolCount,
-          resources: 8,
+          resources: options.resourceCount,
           prompts: options.promptCount,
           endpoints: { mcp: '/mcp', sse: '/sse', messages: '/messages', health: '/health' },
           auth: oauth
@@ -599,10 +672,7 @@ export async function startHttpServer(options: HttpServerOptions): Promise<http.
   });
 
   httpServer.on('close', () => {
-    for (const [, session] of sseSessions) {
-      void session.server.close().catch(() => undefined);
-    }
-    sseSessions.clear();
+    for (const session of sseSessions.values()) session.close();
   });
 
   await new Promise<void>((resolve) => httpServer.listen(options.port, options.host, resolve));

@@ -2,6 +2,37 @@
 
 Every published version of the PiyAPI client libraries, newest first. Dates are publication dates on npm or PyPI.
 
+## 27 December 2026: the MCP server starts with five tools and keeps the user's own words
+
+| Package | Version |
+| --- | --- |
+| `@piyapi/mcp-server` | 2.6.0 |
+
+- **When you upgrade:**
+  - Without `PIYAPI_MCP_PROFILE` the server now offers the five core tools (`get_memory_context`, `search_memories`,
+    `store_memory`, `update_memory`, `delete_memory`): about 1,100 tokens of definitions with each request, not about
+    11,200. If you use the others, set `PIYAPI_MCP_PROFILE=full`. Configs written by `install` name their profile and
+    keep it.
+  - The five experimental `branch_*` tools and their prompt are off unless you set `full,branches`.
+  - Session hooks for Claude Code, Codex and Cursor changed: run `install <app>` again. Codex asks you to trust the
+    changed hooks.
+  - `--http` checks each caller's key, and the server's own key serves callers without one only on a loopback address or
+    with `PIYAPI_MCP_ALLOW_SHARED_KEY=true`. Behind a proxy, list your host names in `PIYAPI_MCP_ALLOWED_HOSTS`.
+- **New:**
+  - `store_memory` takes `user_said`, the user's own words, and stores them after the note. In our test of 120 messages
+    the saved note kept the fact a later request needs in 100 instead of 71.
+  - `memory_forget` (full profile): finds the lines behind "please forget my landlord's number", shows them, and removes
+    only what the user chose.
+  - `list_memories` with `query` lists the memories that contain given words and says whether the list is complete.
+  - `memory_look` (full profile): look at a saved picture.
+  - `install <app> --recall`: one line in the server's instructions that asks the agent to look at memory first.
+- **Fixed:**
+  - Another website's answer (a parked domain, a sign-in page) is never reported as a saved memory.
+  - Hooks: turns are no longer lost, doubled or filed under another project after an outage, a crash or a resume, also in
+    headless Claude Code. Text that another program wrote is not saved as the user's. `#nosave` holds for the whole turn.
+  - Pinned memories show in `get_status`, and `batch_create` says which items failed and why.
+  - `search_memories` shows the parts of a memory that match, not its first 500 characters.
+
 ## 27 December 2026: your model picks from a wide search, and forgetting in a person's own words
 
 | Package | Version |

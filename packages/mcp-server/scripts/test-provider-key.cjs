@@ -4,6 +4,7 @@
  * brings its own key (withApiKey) never gets the operator's provider key. get_memory_context calls no model and never
  * sends it. fetch is stubbed: no network. Loads the built ../dist/index.js, so run `npm run build` (tsc) first.
  */
+require('./lib/echo-request-id.cjs'); // the stand-in API returns each request's id, as PiyAPI does
 const assert = require('assert');
 
 process.env.PIYAPI_API_KEY = 'sk_test_fake';

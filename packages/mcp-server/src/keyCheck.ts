@@ -1,5 +1,5 @@
 /**
- * Whether a caller's PiyAPI key works, asked of the API once per key and remembered for a short while (14 Dec 2026).
+ * Whether a caller's PiyAPI key works, checked on each hosted request.
  *
  * The HTTP transports checked only that a bearer value was present: any string got `initialize` and `tools/list`
  * answered, so a scanner or a client with a revoked key saw a working server and failed only at its first tool call,
@@ -9,19 +9,19 @@
  *   - an upstream OAuth token (pyut_), which /api-keys/self refuses for any token (403, not an allowlisted route):
  *     GET /api/v1/memories?limit=1, the read the hosted tools make. (An OAuth access token, pyat_, is checked by the
  *     token exchange instead, oauth.ts.)
- * 401 means the key is refused; any 2xx, and 403 (a valid key whose scopes do not cover the route), that it works.
- * Anything else (429, 5xx, a timeout, no network) says nothing about the key: the request is served as before and the
- * answer is not remembered, so an API outage does not lock every caller out.
+ * Only the key's own record, or the list of memories, is positive evidence, and only PiyAPI's own refusal counts as one. A 403 may be a policy refusal and does not authenticate the caller.
+ * A rate limit, timeout or outage yields an uncached unknown, so the transport can return a retryable 503.
  *
- * Answers are kept per SHA-256 of the key (never the key itself): a working key for VALID_TTL_MS, a refused one for
+ * Answers are kept per SHA-256 of the key (never the key itself): a working local key for VALID_TTL_MS, a refused one for
  * INVALID_TTL_MS, at most MAX_ENTRIES keys (the oldest dropped first). Concurrent requests with one key share one call.
  */
 import crypto from 'node:crypto';
 
+import { isKeyRecord, isOwnAnswer } from './own-answer.js';
 import { packageVersion } from './version.js';
 
 /** What the API said about a key. */
-export type KeyState = 'valid' | 'invalid' | 'unknown';
+export type KeyState = 'valid' | 'invalid' | 'forbidden' | 'unknown';
 
 const DEFAULT_BASE_URL = 'https://api.piyapi.cloud';
 /** How long a working key is not asked about again. */
@@ -42,7 +42,7 @@ export interface KeyValidatorOptions {
 }
 
 /**
- * Whether key checks are on: PIYAPI_MCP_VALIDATE_KEYS=false turns them off (a gateway in front that checks keys).
+ * Local gateway setting. A public listener always checks caller credentials.
  */
 export function keyChecksEnabled(): boolean {
   return (process.env.PIYAPI_MCP_VALIDATE_KEYS ?? '').trim().toLowerCase() !== 'false';
@@ -69,11 +69,12 @@ export class KeyValidator {
   /**
    * Whether the key works: remembered, or asked of the API.
    * @param key The caller's key
+   * @param fresh Require a live positive answer for hosted requests and SSE messages, even after a recent success.
    */
-  async check(key: string): Promise<KeyState> {
+  async check(key: string, fresh = false): Promise<KeyState> {
     const hash = crypto.createHash('sha256').update(key).digest('hex');
     const cached = this.cache.get(hash);
-    if (cached && cached.until > this.now()) {
+    if (cached && cached.until > this.now() && !(fresh && cached.state === 'valid')) {
       return cached.state;
     }
     if (cached) {
@@ -85,7 +86,7 @@ export class KeyValidator {
     }
     const request = this.ask(key)
       .then((state) => {
-        if (state !== 'unknown') {
+        if (state === 'invalid' || (state === 'valid' && !fresh)) {
           if (this.cache.size >= MAX_ENTRIES) {
             const oldest = this.cache.keys().next().value;
             if (oldest !== undefined) {
@@ -134,25 +135,43 @@ export class KeyValidator {
       .replace(/\/api\/v1$/, '');
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const requestId = `mcp-key-${crypto.randomUUID()}`;
     try {
       const res = await this.fetchFn(`${base}/api/v1${path}`, {
         method: 'GET',
+        redirect: 'error',
         headers: {
           Authorization: `Bearer ${key}`,
           Accept: 'application/json',
           'User-Agent': `piyapi-mcp-server/${packageVersion()}`,
           'X-PiyAPI-Channel': 'mcp',
+          'X-Request-ID': requestId,
         },
         signal: controller.signal,
       });
-      // The body is not needed; read it so the connection is released.
-      await res.text().catch(() => '');
-      return res.status;
+      // Drain the response to release the connection. An interrupted response
+      // cannot establish a positive check, even after a 200 header; nor can an answer
+      // that is not PiyAPI's (a parked domain answers 200, or 401, to any key).
+      const body = await res.text();
+      const known = isOwnAnswer(res, requestId, body) || (res.ok && isRecord(path, body));
+      return known ? res.status : 0;
     } catch {
       return 0;
     } finally {
       clearTimeout(timer);
     }
+  }
+}
+
+/** Whether a 200 holds what the route answers: the key's record, or a list of memories. */
+function isRecord(path: string, body: string): boolean {
+  if (path === '/api-keys/self') {
+    return isKeyRecord(body);
+  }
+  try {
+    return Array.isArray((JSON.parse(body) as { memories?: unknown } | null)?.memories);
+  } catch {
+    return false;
   }
 }
 
@@ -164,7 +183,10 @@ function stateOf(status: number): KeyState {
   if (status === 401) {
     return 'invalid';
   }
-  if ((status >= 200 && status < 300) || status === 403) {
+  if (status === 403) {
+    return 'forbidden';
+  }
+  if (status >= 200 && status < 300) {
     return 'valid';
   }
   return 'unknown';

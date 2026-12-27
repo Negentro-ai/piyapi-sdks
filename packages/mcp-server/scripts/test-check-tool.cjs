@@ -5,6 +5,7 @@
  * Run after build: node scripts/test-check-tool.cjs
  */
 
+require('./lib/echo-request-id.cjs'); // the stand-in API returns each request's id, as PiyAPI does
 const assert = require('assert');
 const http = require('http');
 

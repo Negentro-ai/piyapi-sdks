@@ -479,6 +479,12 @@ export function isPiyapiEntry(name: string, entry: unknown, wanted: string): boo
   });
 }
 
+/** Whether a pinned server version offers every tool to a config that names no profile (2.5.0 and older). */
+function offersAllByDefault(version: string | null): boolean {
+  const m = /^(\d+)\.(\d+)\./.exec(version ?? '');
+  return m !== null && (Number(m[1]) < 2 || (Number(m[1]) === 2 && Number(m[2]) < 6));
+}
+
 /**
  * Read a PiyAPI entry: profile, package version, hosted URL, key and API URL.
  * @param name The entry's name
@@ -545,7 +551,9 @@ export function describeEntry(name: string, raw: Record<string, unknown>): Entry
     ? null
     : env.PIYAPI_MCP_TOOLS
       ? 'custom'
-      : (env.PIYAPI_MCP_PROFILE || 'full').trim().toLowerCase();
+      : (env.PIYAPI_MCP_PROFILE || (offersAllByDefault(packageVersion) ? 'full' : 'core'))
+          .trim()
+          .toLowerCase();
   return {
     name,
     transport: remote ? 'remote' : 'stdio',

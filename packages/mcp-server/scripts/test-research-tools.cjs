@@ -2,7 +2,7 @@
 /**
  * search and fetch (ChatGPT deep research) and tool profiles (2026-11-01).
  *
- * - Profiles: full stays the 63 TOOLS (memory_status joined on 2026-11-07, the two media tools on 2026-11-12, the four files_* tools on 2026-11-19, check_before_acting on 2026-11-27, list_record_refs on 2026-11-28); core 6; research exactly search+fetch; profiles combine; PIYAPI_MCP_TOOLS can
+ * - Profiles: full is the 60 TOOLS (memory_forget joined on 2026-12-26, memory_status joined on 2026-11-07, two media tools on 2026-11-12, memory_look on 2026-12-25, the four files_* tools on 2026-11-19, check_before_acting on 2026-11-27, list_record_refs on 2026-11-28; the five branch_* tools left for the opt-in branches profile on 2026-12-21); core 5; research exactly search+fetch; profiles combine; PIYAPI_MCP_TOOLS can
  *   name search/fetch.
  * - The OAuth scope of each tool (toolScope): reads need memory:read, deletes memory:delete, other changes
  *   memory:write, unclassified tools null (never offered to OAuth callers).
@@ -10,6 +10,7 @@
  *   citation url base, empty query, non-UUID id (no API call), 404, structuredContent equal to the text JSON.
  */
 
+require('./lib/echo-request-id.cjs'); // the stand-in API returns each request's id, as PiyAPI does
 const assert = require('assert');
 const http = require('http');
 const path = require('path');
@@ -36,8 +37,16 @@ function activeTools(env, whole = false) {
 
 async function run() {
   console.log('Test 1: profiles');
-  const full = activeTools({});
-  assert.strictEqual(full.length, 63);
+  const full = activeTools({ PIYAPI_MCP_PROFILE: 'full' });
+  assert.strictEqual(full.length, 60);
+  // Without a profile: the core tools (2.6.0; every tool before).
+  const core = activeTools({ PIYAPI_MCP_PROFILE: 'core' });
+  assert.deepStrictEqual(activeTools({}), core);
+  assert.ok(!full.includes('branch_create'), 'branch tools are opt-in');
+  const withBranches = activeTools({ PIYAPI_MCP_PROFILE: 'full,branches' });
+  assert.strictEqual(withBranches.length, 65);
+  assert.ok(withBranches.includes('branch_merge'));
+  assert.deepStrictEqual(activeTools({ PIYAPI_MCP_TOOLS: 'branch_list' }), ['branch_list']);
   assert.ok(!full.includes('search') && !full.includes('fetch'), 'search/fetch are opt-in');
   assert.strictEqual(activeTools({ PIYAPI_MCP_PROFILE: 'core' }).length, 5);
   assert.ok(
@@ -53,10 +62,12 @@ async function run() {
     'fetch',
     'store_memory',
   ]);
-  assert.strictEqual(
-    activeTools({ PIYAPI_MCP_PROFILE: 'nonsense' }).length,
-    63,
-    'unknown profile: full, as before'
+  assert.deepStrictEqual(activeTools({ PIYAPI_MCP_PROFILE: 'nonsense' }), core, 'unknown: default');
+  assert.strictEqual(activeTools({ PIYAPI_MCP_PROFILE: 'nonsense,full' }).length, 60);
+  assert.deepStrictEqual(
+    activeTools({ PIYAPI_MCP_TOOLS: 'nonsense' }),
+    core,
+    'no known tool: default'
   );
   console.log('  [PASS]');
 
@@ -72,16 +83,21 @@ async function run() {
       'timezone',
       'top_k',
     ]);
+    // The core list asks for the extra searches (a call without them still works: test-also-search.cjs): left optional,
+    // the model wrote them in 0 of 40 calls (22 Dec 2026, benchmarks/dolphin/official/lookup/mcp_host_probe.py).
+    const context = core.find((t) => t.name === 'get_memory_context');
+    assert.deepStrictEqual(context.inputSchema.required, ['query', 'also_search']);
+    assert.match(context.description, /a request to act/);
     const del = core.find((t) => t.name === 'delete_memory').inputSchema;
     assert.deepStrictEqual(Object.keys(del.properties), ['memory_id']);
     assert.deepStrictEqual(del.required, ['memory_id']);
     assert.deepStrictEqual(core.find((t) => t.name === 'update_memory').inputSchema.required, [
       'memory_id',
     ]);
-    // 12,190 characters before lean schemas (17 Dec 2026); the docs say about 1,000 tokens.
+    // 12,190 characters before lean schemas (17 Dec 2026). store_memory's user_said (23 Dec 2026) added 288.
     assert.ok(
-      JSON.stringify({ tools: core }).length < 4500,
-      'core tool list grew past ~1,100 tokens'
+      JSON.stringify({ tools: core }).length < 4800,
+      'core tool list grew past ~1,200 tokens'
     );
     const hosted = activeTools(
       {
@@ -91,7 +107,11 @@ async function run() {
       true
     );
     assert.ok(!props(hosted, 'store_memory').includes('refs'), 'explicit lists are lean');
-    const fullTools = activeTools({}, true);
+    const fullTools = activeTools({ PIYAPI_MCP_PROFILE: 'full' }, true);
+    assert.ok(
+      !props(activeTools({}, true), 'store_memory').includes('refs'),
+      'the default is lean'
+    );
     assert.ok(props(fullTools, 'store_memory').includes('refs'), 'full keeps refs');
     assert.ok(props(fullTools, 'get_memory_context').includes('end_user_id'));
     const coreFull = activeTools({ PIYAPI_MCP_PROFILE: 'core', PIYAPI_MCP_SCHEMAS: 'full' }, true);
@@ -105,7 +125,7 @@ async function run() {
   console.log('Test 2: OAuth scope per tool');
   process.env.PIYAPI_MCP_PROFILE = '';
   process.env.PIYAPI_MCP_TOOLS = '';
-  const { toolScope, TOOLS } = require(path.join(dist, 'index.js'));
+  const { toolScope, TOOLS, BRANCH_TOOLS } = require(path.join(dist, 'index.js'));
   const expected = {
     search: 'memory:read',
     fetch: 'memory:read',
@@ -125,7 +145,7 @@ async function run() {
   for (const [name, scope] of Object.entries(expected)) {
     assert.strictEqual(toolScope(name), scope, name);
   }
-  for (const tool of TOOLS) {
+  for (const tool of [...TOOLS, ...BRANCH_TOOLS]) {
     const scope = toolScope(tool.name);
     if (tool.annotations?.readOnlyHint === true) {
       assert.strictEqual(scope, 'memory:read', `${tool.name} is read-only`);

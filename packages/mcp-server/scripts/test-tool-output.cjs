@@ -3,6 +3,9 @@
  * - compact JSON, no indentation (pretty-printing cost 15-30% more tokens);
  * - search_memories and list_memories mark cut content with truncated: true and content_length, and never split a
  *   surrogate pair;
+ * - list_memories with query sends the words to the server, gives the true total and says whether the answer holds the
+ *   whole list (complete, next_offset); an outdated memory is marked superseded (ACC-117);
+ * - search_memories asks for the parts that match (maxTokens, server 2026-12-25+) and does not cut them again;
  * - search_memories reports the semantic similarity (0-1) as `similarity` and the rank-fusion score as
  *   `fusion_score`, and sends `threshold` as minSimilarity (applied by the server to the semantic score);
  * - docs/MCP_SERVER.md states the package version and the real tool count;
@@ -11,6 +14,7 @@
  *   through, with a note when weak. Only `abstained` (no memory) gives the "no stored memory" line.
  * fetch is stubbed: no network. Loads the built ../dist, so run `npm run build` (tsc) first.
  */
+require('./lib/echo-request-id.cjs'); // the stand-in API returns each request's id, as PiyAPI does
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -22,7 +26,7 @@ process.env.PIYAPI_BASE_URL = 'http://mock.invalid';
 delete process.env.PIYAPI_MCP_PROFILE;
 delete process.env.PIYAPI_MCP_TOOLS;
 
-const { handleToolCall, TOOLS } = require('../dist/index.js');
+const { handleToolCall, TOOLS, BRANCH_TOOLS } = require('../dist/index.js');
 const { RESEARCH_TOOLS } = require('../dist/research-tools.js');
 
 let reply = {};
@@ -110,6 +114,63 @@ async function run() {
   );
 
   console.log(
+    'Test 1b: search_memories asks the server for the parts that match and shows them as sent'
+  );
+  const asked = () => sent[sent.length - 1].body;
+  assert.strictEqual(asked().maxTokens, undefined, 'full_content asks for whole texts');
+  const parts = '…\n' + 'x'.repeat(900) + '\n…';
+  const olderServer = reply;
+  reply = {
+    results: [
+      {
+        memory: memory('m1', parts),
+        truncated: true,
+        content_length: 9000,
+        semanticScore: 0.8,
+        hybridScore: 1,
+      },
+      { memory: memory('m2', 'y'.repeat(700)), semanticScore: 0.7, hybridScore: 0.9 },
+    ],
+    text_budget: { max_tokens: 1250, tokens: 420, shortened: 1, left_out: 0 },
+  };
+  out = JSON.parse(await handleToolCall('search_memories', { query: 'q' }));
+  assert.strictEqual(asked().maxTokens, 1250, '125 tokens a result, 10 results');
+  assert.strictEqual(out.results[0].content, parts, 'not cut a second time');
+  assert.strictEqual(out.results[0].truncated, true);
+  assert.strictEqual(out.results[0].content_length, 9000);
+  assert.strictEqual(
+    out.results[1].content.length,
+    700,
+    'a memory the server sent whole stays whole'
+  );
+  assert.strictEqual(out.results[1].truncated, undefined);
+  await handleToolCall('search_memories', { query: 'q', limit: 40 });
+  assert.strictEqual(asked().maxTokens, 5000);
+  await handleToolCall('search_memories', { query: 'q', detail: 'index' });
+  assert.strictEqual(asked().maxTokens, undefined, 'the index counts whole texts');
+  reply = {
+    results: [
+      {
+        memory: { ...memory('m1', parts), metadata: { project: 'p', extracted_entities: [1, 2] } },
+        similarity: 0.61234,
+        truncated: true,
+        content_length: 9000,
+      },
+    ],
+    text_budget: { max_tokens: 1250 },
+  };
+  const fuzzy = await handleToolCall('fuzzy_search', { query: 'gaet code' });
+  assert.strictEqual(asked().maxTokens, 2500);
+  assert.deepStrictEqual(Object.keys(JSON.parse(fuzzy)), ['total', 'results']);
+  assert.ok(!fuzzy.includes('extracted_entities'), 'only what places a memory');
+  assert.strictEqual(JSON.parse(fuzzy).results[0].content, parts);
+  assert.strictEqual(JSON.parse(fuzzy).results[0].fuzzy_score, 0.6123);
+  reply = olderServer;
+  console.log(
+    '  [PASS] maxTokens sent for previews only; an older server is still cut at 500 characters'
+  );
+
+  console.log(
     '\nTest 2: search_memories scores: similarity is semantic 0-1, fusion score named apart'
   );
   assert.strictEqual(first.similarity, 0.8123);
@@ -136,8 +197,64 @@ async function run() {
   assert.strictEqual(out.memories[0].content_length, 250);
   console.log('  [PASS] list_memories: truncated: true + content_length');
 
+  console.log(
+    '\nTest 3b: list_memories with words: every match, the true total, whole list or not'
+  );
+  const address = () => new URL(sent[sent.length - 1].url).searchParams;
+  const page = (n, total, offset) => ({
+    memories: Array.from({ length: n }, (_, i) =>
+      memory(`p${offset + i}`, `Priya Shah, note ${i}`)
+    ),
+    pagination: { total, limit: 20, offset },
+  });
+  const list = async (args) => JSON.parse(await handleToolCall('list_memories', args));
+  reply = page(20, 45, 0);
+  out = await list({ query: 'Priya Shah' });
+  assert.strictEqual(address().get('q'), 'Priya Shah', 'the words reach the server');
+  assert.deepStrictEqual([out.total, out.complete, out.next_offset], [45, false, 20]);
+  assert.match(out.note, /other words/);
+  reply = page(5, 45, 40);
+  out = await list({ query: 'Priya Shah', offset: 40 });
+  assert.deepStrictEqual(
+    [out.total, out.complete, out.next_offset],
+    [45, false, undefined],
+    'the last page ends the list, and is not the whole of it'
+  );
+  reply = page(3, 3, 0);
+  reply.memories[1].is_deprecated = true;
+  out = await list({ query: 'Priya Shah' });
+  assert.deepStrictEqual([out.total, out.complete, out.next_offset], [3, true, undefined]);
+  assert.deepStrictEqual(
+    out.memories.map((m) => m.superseded),
+    [undefined, true, undefined]
+  );
+  reply = page(2, 3, 0);
+  out = await list({ query: 'Priya Shah' });
+  assert.deepStrictEqual(
+    [out.total, out.complete, out.next_offset],
+    [3, false, undefined],
+    'a memory the server left out: not complete, and no page to go on to'
+  );
+  reply = page(0, 0, 0);
+  out = await list({ query: 'Priya Shah' });
+  assert.match(out.note, /call search_memories before saying there is none/);
+  out = await list({});
+  assert.strictEqual(address().get('q'), null, 'without words the list is as before');
+  assert.strictEqual(out.note, undefined);
+  const requests = sent.length;
+  await assert.rejects(list({ query: 'why '.repeat(60) }), /at most 200/);
+  assert.strictEqual(sent.length, requests, 'a question that long is refused before any request');
+  console.log(
+    '  [PASS] q sent, total, complete, next_offset, superseded, no-match and too-long wording'
+  );
+
   console.log('\nTest 4: tool results are compact JSON');
-  reply = { entities: [{ id: 'e1', name: 'Acme', facts: [{ p: 'uses', o: 'pnpm' }] }], total: 1 };
+  reply = {
+    entities: [{ id: 'e1', name: 'Acme', facts: [{ p: 'uses', o: 'pnpm' }] }],
+    results: [],
+    memories: [],
+    total: 1,
+  };
   for (const [name, args] of [
     ['kg_stats', {}],
     ['kg_entities', {}],
@@ -150,6 +267,39 @@ async function run() {
     assert.strictEqual(result, JSON.stringify(JSON.parse(result)), `${name} output is compact`);
   }
   console.log('  [PASS] no indentation in tool results');
+
+  console.log(
+    '\nTest 4b: get_status shows the pins, and batch_create says which items failed and why'
+  );
+  // As the API answers them (src/routes/memoryPin.routes.ts, memoryBatchRoute.ts).
+  const pin = { memoryId: 'p1', content: 'Deploys go out on Tuesdays', tokenCount: 6 };
+  reply = { pinnedMemories: [pin], totalPinned: 1, remainingSlots: 9, maxPinned: 10 };
+  sent.length = 0;
+  out = JSON.parse(await handleToolCall('get_status', { namespace: 'work' }));
+  assert.deepStrictEqual(out.pinned_memories, [pin]);
+  assert.match(sent[0].url, /\/memories\/pinned\?namespace=work$/);
+  reply = { pinnedMemories: [], totalPinned: 0 };
+  assert.deepStrictEqual(JSON.parse(await handleToolCall('get_status', {})).pinned_memories, []);
+
+  const three = { memories: ['first', 'second', 'third'] };
+  const why = 'The memory store did not answer; send this item again';
+  reply = {
+    successful: [memory('b1', 'first')],
+    failed: [
+      { index: 1, error: why, data: { content: 'second...' } },
+      { index: 2, error: 'x'.repeat(5000), data: { content: 'third...' } },
+    ],
+    summary: { total: 3, successful: 1, failed: 2, duplicates: 0 },
+  };
+  out = JSON.parse(await handleToolCall('batch_create', three));
+  assert.strictEqual(out.failed_count, 2);
+  assert.deepStrictEqual(out.failed[0], { index: 1, error: why });
+  assert.strictEqual(out.failed[1].error.length, 300, 'a long error is cut');
+  reply = { successful: [memory('b1', 'first')], failed: [], summary: { total: 1 } };
+  out = JSON.parse(await handleToolCall('batch_create', { memories: ['first'] }));
+  assert.strictEqual(out.failed_count, 0);
+  assert.ok(!('failed' in out), 'nothing failed: no list');
+  console.log('  [PASS] pinned_memories filled; failed: index and error');
 
   console.log('\nTest 5: docs/MCP_SERVER.md states the package version and the real tool count');
   const docPath = path.join(__dirname, '..', '..', '..', 'docs', 'MCP_SERVER.md');
@@ -166,14 +316,17 @@ async function run() {
     );
     assert.ok(count, 'docs table has a Registered Tool Count row');
     assert.strictEqual(Number(count[1]), TOOLS.length, 'docs tool count = TOOLS.length');
+    // Opt-in: search and fetch (research), and since 21 Dec 2026 the five experimental branch_* tools.
     assert.strictEqual(
       Number(count[2]),
-      RESEARCH_TOOLS.length,
-      'docs opt-in count = RESEARCH_TOOLS.length'
+      RESEARCH_TOOLS.length + BRANCH_TOOLS.length,
+      'docs opt-in count = RESEARCH_TOOLS.length + BRANCH_TOOLS.length'
     );
+    // The full set, or the full set with the branch tools (PIYAPI_MCP_PROFILE=full,branches).
+    const totals = [TOOLS.length, TOOLS.length + BRANCH_TOOLS.length];
     const stale = [...doc.matchAll(/\b(\d+) (?:production )?tools\b/gi)]
       .map((m) => Number(m[1]))
-      .filter((n) => n > 20 && n !== TOOLS.length);
+      .filter((n) => n > 20 && !totals.includes(n));
     assert.deepStrictEqual(stale, [], 'no other total tool count in the docs disagrees');
     const listed = new Set([...doc.matchAll(/^\| `([a-z_]+)`/gm)].map((m) => m[1]));
     const missing = TOOLS.map((t) => t.name).filter((n) => !listed.has(n));
@@ -184,7 +337,7 @@ async function run() {
       'package description count'
     );
     console.log(
-      `  [PASS] version ${pkg.version}, ${TOOLS.length} tools + ${RESEARCH_TOOLS.length} opt-in`
+      `  [PASS] version ${pkg.version}, ${TOOLS.length} tools + ${RESEARCH_TOOLS.length + BRANCH_TOOLS.length} opt-in`
     );
   }
 

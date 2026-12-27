@@ -28,9 +28,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/piyapi-hook.cjs\" capture",
-            "async": true,
-            "timeout": 60
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/piyapi-hook.cjs\" capture --detach",
+            "timeout": 10
           }
         ]
       }
@@ -40,9 +39,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/piyapi-hook.cjs\" capture --flush",
-            "async": true,
-            "timeout": 60
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/piyapi-hook.cjs\" capture --flush --detach",
+            "timeout": 10
           }
         ]
       }

@@ -11,7 +11,7 @@
  * default tool list, so existing clients do not pay for two more tool definitions per turn.
  */
 
-import { apiRequest, PiyAPIError } from './api-client.js';
+import { apiRequest, listIn, PiyAPIError } from './api-client.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SEARCH_LIMIT = 10;
@@ -157,9 +157,7 @@ export async function callResearchTool(
         query,
         limit: SEARCH_LIMIT,
       })) as Record<string, unknown>;
-      const rows = Array.isArray(response.results)
-        ? (response.results as Array<Record<string, unknown>>)
-        : [];
+      const rows = listIn(response, 'results');
       const results = rows
         .map((row) => unwrapMemory(row))
         .filter((memory) => typeof memory.id === 'string' && memory.id)
@@ -177,6 +175,9 @@ export async function callResearchTool(
         return fail('id must be a memory id returned by search');
       }
       const memory = unwrapMemory(await apiRequest('GET', `/memories/${id}`));
+      if (typeof memory.content !== 'string') {
+        return fail('The answer held no memory text, so nothing is known about this memory.');
+      }
       const meta = (memory.metadata as Record<string, unknown>) || {};
       const metadata: Record<string, unknown> = {};
       const fields: Array<[string, unknown]> = [
@@ -196,7 +197,7 @@ export async function callResearchTool(
       return ok({
         id,
         title: memoryTitle({ ...memory, id }),
-        text: typeof memory.content === 'string' ? memory.content : '',
+        text: memory.content,
         url: memoryUrl(id),
         metadata,
       });
@@ -206,7 +207,7 @@ export async function callResearchTool(
   } catch (error) {
     if (error instanceof PiyAPIError) {
       return fail(
-        error.statusCode === 404
+        error.statusCode === 404 && error.code !== 'NOT_PIYAPI'
           ? 'No memory with that id (it may have been deleted).'
           : error.message
       );

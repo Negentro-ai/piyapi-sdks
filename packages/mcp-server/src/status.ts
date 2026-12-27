@@ -12,6 +12,7 @@
  */
 
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -23,8 +24,15 @@ import {
   type LocationReport,
   readLocation,
 } from './config-files.js';
+import {
+  type HooksReport,
+  hooksStatus,
+  piyapiHome,
+  projectProfileId,
+  readCredentials,
+} from './hooks.js';
+import { isKeyRecord, isOwnAnswer } from './own-answer.js';
 import { PACKAGE_NAME, packageVersion } from './version.js';
-import { type HooksReport, hooksStatus, piyapiHome, readCredentials } from './hooks.js';
 
 const DEFAULT_BASE_URL = 'https://api.piyapi.cloud';
 /** Warn when a key expires within this many days (keys expire after 97 days; reports/2026-11-07 B13). */
@@ -146,6 +154,7 @@ export type KeyState =
   | 'placeholder'
   | 'unreachable'
   | 'server_error'
+  | 'not_piyapi'
   | 'unknown'
   | 'not_checked';
 
@@ -294,6 +303,52 @@ function selfRecord(body: unknown): Record<string, unknown> {
   return b;
 }
 
+/** A JSON object body, or null (an HTML page, an empty body, a list). */
+async function jsonObject(res: Response): Promise<Record<string, unknown> | null> {
+  try {
+    const body: unknown = await res.json();
+    return body && typeof body === 'object' && !Array.isArray(body)
+      ? (body as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether an error can be taken as PiyAPI's word: it carries the request's id, or a status any proxy may give for it. */
+const refusedByPiyapi = (own: boolean, status: number) => own || status === 429 || status >= 500;
+
+/** What a page that is not PiyAPI's means for the key: nothing, but the address is wrong or taken. */
+function notPiyapi(
+  via: string,
+  status: number
+): Omit<KeyReport, 'prefix' | 'sources' | 'base_url'> {
+  return {
+    state: 'not_piyapi',
+    checked_via: via,
+    http_status: status,
+    detail: `something other than PiyAPI answered (HTTP ${status}): a parked or expired domain, a network sign-in page or a proxy`,
+  };
+}
+
+/** Whether an http:// API URL leaves this machine and its private network, where others can read the key. */
+function sentInClear(base: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(base);
+  } catch {
+    return false;
+  }
+  const h = url.hostname.toLowerCase();
+  return (
+    url.protocol === 'http:' &&
+    !/^(localhost|.*\.(localhost|local|internal|test)|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|\[.*\])$/.test(
+      h
+    ) &&
+    h.includes('.')
+  );
+}
+
 /**
  * Check one key with one request to /api-keys/self; on a server without that route (404), one GET /memories?limit=1
  * tells valid from invalid without the expiry.
@@ -310,30 +365,33 @@ export async function checkKey(
   now: Date,
   timeoutMs = 8000
 ): Promise<Omit<KeyReport, 'prefix' | 'sources' | 'base_url'>> {
-  const headers = {
-    Authorization: `Bearer ${key}`,
-    Accept: 'application/json',
-    'User-Agent': `piyapi-mcp-status/${packageVersion()}`,
+  const ask = async (route: string) => {
+    const requestId = `mcp-status-${crypto.randomUUID()}`;
+    const headers = {
+      Authorization: `Bearer ${key}`,
+      Accept: 'application/json',
+      'User-Agent': `piyapi-mcp-status/${packageVersion()}`,
+      'X-Request-ID': requestId,
+    };
+    const res = await timedFetch(fetchImpl, apiUrl(base, route), { headers }, timeoutMs);
+    const body = await jsonObject(res);
+    return { res, body, own: isOwnAnswer(res, requestId, body) };
   };
-  let res: Response;
+  let first: Awaited<ReturnType<typeof ask>>;
   try {
-    res = await timedFetch(fetchImpl, apiUrl(base, '/api-keys/self'), { headers }, timeoutMs);
+    first = await ask('/api-keys/self');
   } catch (err) {
     return { state: 'unreachable', detail: networkReason(err, timeoutMs) };
   }
+  const { res, body, own } = first;
+  if (!res.ok && !refusedByPiyapi(own, res.status)) {
+    return notPiyapi('/api-keys/self', res.status);
+  }
   if (res.status === 200) {
-    let body: unknown = {};
-    try {
-      body = await res.json();
-    } catch {
-      return {
-        state: 'unknown',
-        checked_via: '/api-keys/self',
-        http_status: 200,
-        detail: 'the answer was not JSON',
-      };
-    }
     const r = selfRecord(body);
+    if (own ? !['id', 'scopes', 'expires_at'].some((k) => k in r) : !isKeyRecord(r)) {
+      return notPiyapi('/api-keys/self', 200);
+    }
     const expiresAt = typeof r.expires_at === 'string' ? r.expires_at : null;
     let days: number | null =
       typeof r.days_until_expiry === 'number' && Number.isFinite(r.days_until_expiry)
@@ -376,14 +434,9 @@ export async function checkKey(
   if (res.status === 404 || res.status === 403) {
     // 404: a server from before /api-keys/self. 403: a key whose scopes do not cover it. Either way one cheap read
     // still says whether the key works.
-    let fallback: Response;
+    let second: Awaited<ReturnType<typeof ask>>;
     try {
-      fallback = await timedFetch(
-        fetchImpl,
-        apiUrl(base, '/memories?limit=1'),
-        { headers },
-        timeoutMs
-      );
+      second = await ask('/memories?limit=1');
     } catch (err) {
       return { state: 'unreachable', detail: networkReason(err, timeoutMs) };
     }
@@ -391,6 +444,14 @@ export async function checkKey(
       res.status === 404
         ? 'this server has no /api-keys/self, so the expiry is unknown'
         : 'the key may not read its own record (403), so the expiry is unknown';
+    const fallback = second.res;
+    if (
+      fallback.ok
+        ? !Array.isArray(second.body?.memories)
+        : !refusedByPiyapi(second.own, fallback.status)
+    ) {
+      return notPiyapi('/memories', fallback.status);
+    }
     if (fallback.ok) {
       return {
         state: 'valid',
@@ -628,17 +689,18 @@ export async function buildStatus(
   const pluginInstalled = hooks.some((h) => h.app === 'claude-code' && h.installed);
   // The key the Codex/Cursor hooks use is checked like the others, so a revoked one shows up.
   const hooksInstalled = hooks.some((h) => h.app !== 'claude-code' && h.installed);
-  const creds = readCredentials(piyapiHome(home, env));
+  // This project's own key (install --scope project) is the one its hooks use, so it is the one checked.
+  const profile = readCredentials(piyapiHome(home, env), `profiles/${projectProfileId(cwd)}.json`);
+  const creds = profile?.api_key ? profile : readCredentials(piyapiHome(home, env));
+  const credsLabel = profile?.api_key
+    ? '~/.piyapi/profiles (this project, hooks)'
+    : '~/.piyapi/credentials.json (hooks)';
   if (hooksInstalled && creds?.api_key) {
     const appKeys = [...keys.values()].map((k) => k.key);
-    addKey(
-      creds.api_key,
-      args.baseUrl ?? creds.base_url ?? DEFAULT_BASE_URL,
-      '~/.piyapi/credentials.json (hooks)'
-    );
+    addKey(creds.api_key, args.baseUrl ?? creds.base_url ?? DEFAULT_BASE_URL, credsLabel);
     if (appKeys.length > 0 && !appKeys.includes(creds.api_key)) {
       warnings.push(
-        'the session hooks use a different key (~/.piyapi/credentials.json) than your apps; after rotating a key, re-run install for codex/cursor (it updates the file)'
+        `the session hooks use a different key (${credsLabel.replace(' (hooks)', '').replace(', hooks)', ')')}) than your apps; after rotating a key, re-run install for codex/cursor (it updates the file)`
       );
     }
   }
@@ -694,6 +756,11 @@ export async function buildStatus(
       case 'server_error':
         problems.push(`${who}: ${k.base_url} answered ${k.http_status}`);
         break;
+      case 'not_piyapi':
+        problems.push(
+          `${who}: ${k.base_url}: ${k.detail}. The key was not checked; look at the API URL and its domain`
+        );
+        break;
       case 'unknown':
         warnings.push(`${who}: could not tell whether it works (${k.detail})`);
         break;
@@ -701,6 +768,14 @@ export async function buildStatus(
         if (k.state === 'valid' && k.checked_via === '/memories') {
           warnings.push(`${who} works, but ${k.detail}`);
         }
+    }
+  }
+
+  for (const base of new Set(keyList.map((k) => k.base))) {
+    if (sentInClear(base)) {
+      warnings.push(
+        `${base} is plain http: the key and every memory cross the network unencrypted. Use the https address`
+      );
     }
   }
 
@@ -755,6 +830,88 @@ export async function buildStatus(
     const last = h.last_capture?.last_log;
     if (h.installed && last && / (answered (401|403)|failed)/.test(last)) {
       warnings.push(`${where}: the last capture did not get through (${last})`);
+    }
+    const lc = h.last_capture;
+    if (h.installed && h.other_prompt_hooks) {
+      warnings.push(
+        `${where}: ${h.other_prompt_hooks} other prompt hook(s) run beside PiyAPI's. Captured prompts wait for the turn to finish, so a prompt they block is not saved; prompt recall stays off next to them unless prompt_recall_with_other_hooks is true`
+      );
+    }
+    if (h.installed && h.duplicate_events?.length) {
+      warnings.push(
+        `${where}: PiyAPI's hook is registered more than once for ${h.duplicate_events.join(', ')}; each copy runs (re-run install ${h.app} to keep one)`
+      );
+    }
+    if (h.installed && h.missing_events?.length) {
+      warnings.push(
+        `${where}: PiyAPI's ${h.missing_events.join(', ')} hook(s) are not in ${h.config}, so ${h.app === 'codex' ? 'Codex' : 'Cursor'} does not run them (installed by an earlier version; re-run install ${h.app})`
+      );
+    }
+    const ct = h.installed ? h.codex_trust : undefined;
+    if (ct?.untrusted.length) {
+      warnings.push(
+        `${where}: Codex skips untrusted hooks without a message, and PiyAPI's ${ct.untrusted.join(', ')} hook(s) have no trust record in ${ct.config}. Open /hooks in Codex (Settings > Hooks in the app) and trust them`
+      );
+    }
+    if (ct?.modified.length) {
+      warnings.push(
+        `${where}: PiyAPI's ${ct.modified.join(', ')} hook(s) changed since you trusted them (an install or update rewrote them), so Codex skips them. Trust them again in /hooks`
+      );
+    }
+    if (ct?.disabled.length) {
+      warnings.push(
+        `${where}: PiyAPI's ${ct.disabled.join(', ')} hook(s) are turned off in Codex (enabled = false in ${ct.config})`
+      );
+    }
+    if (
+      h.installed &&
+      h.scope === 'project' &&
+      hooks.some((u) => u.app === h.app && u.scope === 'user' && u.installed)
+    ) {
+      warnings.push(
+        `${h.app} hooks are installed for the user and for this project; ${h.app === 'codex' ? 'Codex' : 'Cursor'} runs both, so recall runs twice (capture is deduplicated). Keep one.`
+      );
+    }
+    if (
+      h.installed &&
+      lc?.namespace_collisions &&
+      !warnings.some((w) => w.includes('differ by port'))
+    ) {
+      warnings.push(
+        `${lc.namespace_collisions} repository namespace(s) were reached from remotes that differ by port or path case: two repositories may share memories. Set {"namespace_identity": "strict"} in ~/.piyapi/hooks.json to separate them (notes saved before stay readable), or a namespace per repository`
+      );
+    }
+    if (h.installed && lc?.read_only_keys) {
+      warnings.push(
+        `${where}: the server refused a write with the hooks' key (read-only); capture with it is off, recall goes on`
+      );
+    }
+    if (h.installed && lc?.settings_broken) {
+      warnings.push(
+        `${where}: ~/.piyapi/hooks.json cannot be read or is not a JSON object, so capture and recall are paused; fix or delete the file`
+      );
+    }
+    if (lc?.unsent_messages) {
+      warnings.push(
+        `${where}: ${lc.unsent_messages} message(s) of ${lc.unsent_sessions} session(s) not sent yet; the next session sends them once PiyAPI answers (hooks queue lists them)`
+      );
+    }
+    if (lc?.left_out) {
+      warnings.push(
+        `${where}: ${lc.left_out} message(s) were left out of memory: PiyAPI refused them, or a firewall on the way did (see ~/.piyapi/logs/hooks.log); they are still in the app's own transcript`
+      );
+    }
+    if (h.installed && lc?.held) {
+      warnings.push(
+        h.app === 'claude-code'
+          ? `${where}: ${lc.held} message(s) were captured for another API URL or key and are not sent automatically: hooks queue --release <session> sends them with the one in use, --discard forgets them`
+          : `${where}: ${lc.held} message(s) held in ~/.piyapi/state/*.held.jsonl (refused by the server, or captured for another API URL or key); they are not sent automatically`
+      );
+    }
+    if (h.installed && lc?.damaged) {
+      warnings.push(
+        `${where}: ${lc.damaged} damaged queue line(s) set aside in ~/.piyapi/state/*.damaged.jsonl`
+      );
     }
   }
 
@@ -885,7 +1042,7 @@ export function formatStatus(r: StatusReport, home: string): string {
       continue;
     }
     const last = h.last_capture
-      ? `; last capture ${h.last_capture.at} (${h.last_capture.sessions} session(s), ${h.last_capture.messages_sent} message(s) sent)${h.last_capture.last_log ? `; log: ${h.last_capture.last_log}` : ''}`
+      ? `; last capture ${h.last_capture.at} (${h.last_capture.sessions} session(s), ${h.last_capture.messages_sent} message(s) sent${h.last_capture.pending ? `, ${h.last_capture.pending} waiting` : ''}${h.last_capture.unsent_messages ? `, ${h.last_capture.unsent_messages} not sent yet` : ''}${h.last_capture.held ? `, ${h.last_capture.held} held` : ''}${h.last_capture.retry_at ? `, retry after ${h.last_capture.retry_at}` : ''})${h.last_capture.last_log ? `; log: ${h.last_capture.last_log}` : ''}`
       : '';
     out.push(
       h.installed

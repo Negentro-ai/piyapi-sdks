@@ -34,9 +34,10 @@ git -C "$src" archive "$commit" "${paths[@]}" | tar -x -C "$tmp"
 
 for path in "${paths[@]}"; do
   mkdir -p "$mirror/$path"
-  # Local build and test output is not in the archive; keep it rather than deleting it.
+  # Local build and test output is not in the archive; keep it rather than deleting it. Engineering notes
+  # (MEMORY_*.md) stay in PiyAPI.
   rsync -a --delete --exclude node_modules --exclude dist --exclude .venv --exclude __pycache__ \
-    --exclude .pytest_cache "$tmp/$path/" "$mirror/$path/"
+    --exclude .pytest_cache --exclude 'MEMORY_*.md' --exclude output "$tmp/$path/" "$mirror/$path/"
 done
 
 # The Agent Memory Leaderboard adapter is kept in PiyAPI only: it is not an integration for users.

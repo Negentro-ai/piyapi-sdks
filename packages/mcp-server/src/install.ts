@@ -29,6 +29,7 @@ import {
   type ClientDef,
   findClient,
   KEY_PLACEHOLDER,
+  RECALL_RULE,
   type ServerSettings,
   serverSettings,
 } from './clients.js';
@@ -88,6 +89,8 @@ export interface InstallArgs {
   login: boolean;
   /** With --login: ask for a read-only key. */
   readOnly: boolean;
+  /** Local server: its instructions open with RECALL_RULE (PIYAPI_MCP_RECALL=on). */
+  recall: boolean;
 }
 
 /**
@@ -110,6 +113,7 @@ export function parseInstallArgs(argv: string[]): InstallArgs {
     allowKeyInProject: false,
     login: false,
     readOnly: false,
+    recall: false,
   };
   const value = (i: number, flag: string) => {
     const v = argv[i + 1];
@@ -181,6 +185,9 @@ export function parseInstallArgs(argv: string[]): InstallArgs {
       case '--read-only':
         out.readOnly = true;
         break;
+      case '--recall':
+        out.recall = true;
+        break;
       case '-y':
       case '--yes':
         out.yes = true;
@@ -223,7 +230,9 @@ Options:
   --login             No key at hand: sign in on piyapi.cloud with a code (works over SSH and in WSL, the link can be
                       opened on a phone) and use a new key made for this app. One app per install, one key per app.
   --read-only         With --login: the new key can search and read, not change anything.
-  --profile core|full core (default): 5 memory tools, ~1,000 tokens per turn. full: all 63 tools (~12,700 tokens).
+  --profile core|full core (default): 5 memory tools, ~1,000 tokens per turn. full: all 60 tools (~11,200 tokens).
+  --recall            Tell the agent to look at memory before it answers or acts: a line in the server's instructions
+                      (PIYAPI_MCP_RECALL=on). One memory lookup for each request; local servers only.
   --scope user|project  user (default): every project; project: this folder, where the client supports it.
                       Project files are meant to be committed, so they get a reference to PIYAPI_API_KEY (Claude
                       Code, Cursor, Codex), never the key itself.
@@ -711,6 +720,7 @@ function planOne(
             env,
             apiKey: settings.key === KEY_PLACEHOLDER ? undefined : settings.key,
             baseUrl: args.baseUrl,
+            readOnly: args.readOnly,
           }),
         }
       : {}),
@@ -838,6 +848,7 @@ export async function runInstall(
         profile: args.profile,
         remote: args.remote,
         baseUrl: args.baseUrl,
+        recall: args.recall,
       }),
       home,
       cwd,
@@ -861,6 +872,10 @@ export async function runInstall(
           env,
         });
         args.apiKey = signedIn.key;
+        // A key that can only read: the hooks recall with it and never capture (they would queue turns forever).
+        if (signedIn.scope === 'memory:read') {
+          args.readOnly = true;
+        }
         log(
           `Signed in${signedIn.account ? ` as ${signedIn.account}` : ''}: a new ${signedIn.scope === 'memory:read' ? 'read-only ' : ''}key ${signedIn.keyPrefix}… was made for ${defs[0].label}. It is listed under API keys at https://piyapi.cloud, where you can revoke it.`
         );
@@ -877,6 +892,7 @@ export async function runInstall(
     profile: args.profile,
     remote: args.remote,
     baseUrl: args.baseUrl,
+    recall: args.recall,
   });
   if (!apiKey && !args.dryRun) {
     log(
@@ -917,7 +933,7 @@ function installOne(
     }
     const ok = runCliPlan(p, apiKey, log, io);
     if (ok) {
-      printNotes(def, log);
+      printNotes(def, args, log);
       printPluginHint(p, args, log);
     }
     return ok ? 0 : 1;
@@ -926,7 +942,7 @@ function installOne(
     log(
       `${def.label} is configured by hand${p.target ? ` in ${p.target}` : ''}. Add:\n\n${redact(p.snippet, apiKey)}${keyNote(p.snippet, apiKey)}`
     );
-    printNotes(def, log);
+    printNotes(def, args, log);
     return 0;
   }
   if (p.kind === 'error') {
@@ -955,7 +971,7 @@ function installOne(
     return 1;
   }
   const hooksOk = writeHooks(p, log);
-  printNotes(def, log);
+  printNotes(def, args, log);
   return hooksOk ? 0 : 1;
 }
 
@@ -1164,6 +1180,9 @@ async function installMany(
       printPluginHint(p, args, (line) => log(line.replace(/^- /, `- ${p.def.id}: `)));
     }
   }
+  if (changes.length > failed) {
+    printRecallHint(args, log);
+  }
   log(
     failed > 0
       ? `\n${failed} of ${plans.length} apps were not set up; see above.`
@@ -1172,10 +1191,21 @@ async function installMany(
   return failed > 0 ? 1 : 0;
 }
 
-function printNotes(def: ClientDef, log: (line: string) => void): void {
+/** How to get the agent to look at memory first, unless --recall already did it (a hosted server cannot take it). */
+function printRecallHint(args: InstallArgs, log: (line: string) => void): void {
+  if (args.recall && !args.remote) {
+    return;
+  }
+  log(
+    `- Recommended: add this line to your agent's instructions (CLAUDE.md, AGENTS.md, a rules file or custom instructions), or it may act without looking at memory:\n    ${RECALL_RULE}`
+  );
+}
+
+function printNotes(def: ClientDef, args: InstallArgs, log: (line: string) => void): void {
   for (const note of def.notes ?? []) {
     log(`- ${note}`);
   }
+  printRecallHint(args, log);
 }
 
 /**

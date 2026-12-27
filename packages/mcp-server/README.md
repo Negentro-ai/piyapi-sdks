@@ -5,17 +5,17 @@ Technical Specification, Operational Architecture, and Complete User Manual for 
 > **PiyAPI by Negentro** is the memory layer for AI agents: 84.1% on BEAM-1M with Claude Sonnet 5.5 reading (mem0 reports 70.1% with gpt-5; with gpt-5 reading both systems' contexts on 100 questions, PiyAPI 80 and mem0 75 when the reader has room to finish, 64 and 75 within mem0's 4,096-token budget), 93.6% on LongMemEval-S and 97% fewer tokens than the full history, with every answer [published](https://github.com/Negentro-ai/piyapi-benchmarks).
 > [Start for free](https://piyapi.cloud) · [Docs](https://docs.negentro.tech) · [Benchmarks](https://www.negentro.tech/research)
 
-| Property                     | Value                                          |
-| :--------------------------- | :--------------------------------------------- |
-| Package Name                 | `@piyapi/mcp-server`                           |
-| Specification Version        | `2.5.0`                                        |
-| Protocol Standard            | MCP `2025-11-25`, `2025-06-18`, `2024-11-05`   |
-| Registered Tool Count        | 63 tools                                       |
-| Connected Resources          | 7 resources and 3 resource templates           |
-| Workflow Prompts             | 7 prompts                                      |
-| Live Verification Status     | 19 of 19 test suites passed against production |
-| Upstream Production Endpoint | `https://api.piyapi.cloud`                     |
-| License                      | MIT                                            |
+| Property                     | Value                                            |
+| :--------------------------- | :----------------------------------------------- |
+| Package Name                 | `@piyapi/mcp-server`                             |
+| Specification Version        | `2.6.0`                                          |
+| Protocol Standard            | MCP `2025-11-25`, `2025-06-18`, `2024-11-05`     |
+| Registered Tool Count        | 60 tools (65 with the opt-in `branches` profile) |
+| Connected Resources          | 7 resources and 3 resource templates             |
+| Workflow Prompts             | 6 prompts (7 with the opt-in `branches` profile) |
+| Automated Tests              | 35 test suites, run before every release         |
+| Upstream Production Endpoint | `https://api.piyapi.cloud`                       |
+| License                      | MIT                                              |
 
 ---
 
@@ -23,18 +23,18 @@ Technical Specification, Operational Architecture, and Complete User Manual for 
 
 The PiyAPI Model Context Protocol (MCP) Server is a high-performance, stateless bridge that exposes the complete PiyAPI Cognitive Memory Engine directly to AI development environments and autonomous agents.
 
-It enables AI assistants to maintain continuous, persistent, bitemporal long-term memory across sessions, run proactive active inference, execute sandboxed speculative graph branching, and perform verifiable citation grounding.
+It enables AI assistants to maintain continuous, persistent, bitemporal long-term memory across sessions, run proactive active inference and perform verifiable citation grounding.
 
 ### Core Architectural Capabilities
 
 - **Walking Memory and User Profiling**: Continuous user profile synthesis tracking communication preferences, technical expertise, active domains, and recurring project goals (`get_user_profile`, `piyapi://profile/summary`).
-- **57 Production Tools**: Complete coverage across 20 functional domains, including CRUD, hybrid dense and sparse search, session mining, knowledge graphs, active inference, sleep consolidation, speculative branching, connectors, citations, documents, and compliance.
-- **Speculative Graph Branching**: Isolated memory branch creation (`branch_create`), enabling agents to test hypotheses or run multi-turn simulations without altering the primary memory graph, with subsequent merge (`branch_merge`) or discard (`branch_discard`).
+- **60 Production Tools**: Complete coverage across 20 functional domains, including CRUD, hybrid dense and sparse search, session mining, knowledge graphs, active inference, sleep consolidation, connectors, citations, documents, and compliance. The five experimental `branch_*` tools are off by default (`PIYAPI_MCP_PROFILE=full,branches` adds them): the API keeps only a branch's record and cannot yet write memories into a branch.
+- **Speculative Graph Branching (experimental, off by default)**: `branch_create`, `branch_merge` and `branch_discard` keep a branch's record only; until the API can write memories into a branch, a branch stays empty and a merge applies nothing.
 - **CLS Sleep Memory Consolidation**: Offline memory consolidation (`graph_consolidate`) based on Complementary Learning Systems theory, compressing episodic observations into semantic knowledge facts and reducing Free Energy entropy.
 - **Zero-Fault Parameter Tolerance**: Automatic parsing and normalization of stringified JSON objects, stringified JSON arrays, comma-delimited parameter strings, string booleans, and automatic resolution of common parameter aliases (such as `q` for `query`, `branch_name` for `name`, and `description` for `purpose`).
 - **Enterprise Payload Capacity**: Client-side content validation up to 250,000 characters, allowing Enterprise and Team tier accounts to submit large context documents while delegating quota enforcement to the upstream engine.
-- **Resilient Transport Layer**: Route-aware HTTP timeouts ranging from 15 seconds to 120 seconds, zero timeout-retry amplification, automatic idempotency key injection on mutating operations, and upstream HTML error sanitization.
-- **No double billing on retries**: up to 3 retries for reads (GET, searches, context-only `/ask`, non-delta `/context/retrieve`) and for memory creates, which the server de-duplicates by their Idempotency-Key. Any other POST (an `ask_memory` answer, batch create, ingest, mining, feedback) is resent only when the server refused it before running it: a 429 that is not a quota, a 503 `SERVER_BUSY`, or a connection that never reached the server. A Retry-After over 15 seconds, a quota or a budget error goes back to the caller at once.
+- **Resilient Transport Layer**: Route-aware HTTP timeouts ranging from 15 seconds to 120 seconds; a timed-out read on a route of 30 seconds or less is resent once, never a write or a heavy route; automatic idempotency key injection on mutating operations, and upstream HTML error sanitization.
+- **No double billing on retries**: up to 3 retries for reads (GET, searches, context-only `/ask`, non-delta `/context/retrieve`) and for memory creates, which the server de-duplicates by their Idempotency-Key. Any other POST (an `ask_memory` answer, batch create, ingest, mining, feedback) is resent only when the server refused it before running it: a 429 that is not a quota, a 503 `SERVER_BUSY`, or a connection that never reached the server. A refusal's wait is its Retry-After plus a random spread of up to the same again (at most 5 seconds more), so refused clients do not return together; all waits of one call stay under 45 seconds. A Retry-After over 15 seconds, a quota or a budget error goes back to the caller at once.
 
 ---
 
@@ -42,12 +42,12 @@ It enables AI assistants to maintain continuous, persistent, bitemporal long-ter
 
 ### 2.1 Capability Summary
 
-| Capability Category     | Count  | Scope                                                                             |
-| :---------------------- | :----: | :-------------------------------------------------------------------------------- |
-| **Tools**               | **53** | Persistent memory, knowledge graph, RAG, speculative branching, connectors        |
-| **Resources**           | **8**  | 7 static telemetry endpoints and 1 dynamic URI template                           |
-| **Prompts**             | **7**  | Standardized multi-step agent reasoning workflows                                 |
-| **Verification Suites** | **19** | Full end-to-end integration verified over live stdio transport against production |
+| Capability Category | Count  | Scope                                                                                    |
+| :------------------ | :----: | :--------------------------------------------------------------------------------------- |
+| **Tools**           | **60** | Persistent memory, knowledge graph, RAG, connectors (5 experimental branch tools opt-in) |
+| **Resources**       | **8**  | 7 static telemetry endpoints and 1 dynamic URI template                                  |
+| **Prompts**         | **6**  | Standardized multi-step agent reasoning workflows (7 with the branch tools)              |
+| **Automated Tests** | **35** | Test suites run before every release, most against a stand-in API                        |
 
 ### 2.2 Official MCP URLs & Service Endpoints Directory
 
@@ -147,6 +147,8 @@ It reports:
   - It reports valid, invalid or revoked (401), expired, and the days until expiry, with a warning under 14 days.
   - An API from before that route answers 404, and one `GET /api/v1/memories?limit=1` then says valid or invalid, with
     the expiry unknown.
+  - A page that is not PiyAPI's (an expired or parked domain, a network sign-in page) is reported as that, never as a
+    working or a refused key. A plain-http API URL on a public host gets a warning: the key would travel unencrypted.
   - A key goes only to the API URL configured with it (`PIYAPI_BASE_URL` in the same entry, else
     `https://api.piyapi.cloud`, or `--base-url`).
   - It is never printed: output shows its prefix (`sk_live_`).
@@ -179,8 +181,14 @@ Codex, ChatGPT, the Claude API MCP connector and current IDEs use) and the older
 
 - Every caller sends its own PiyAPI key, `Authorization: Bearer <key>` (or `X-API-Key`), and each request runs with
   it.
-- The server's own `PIYAPI_API_KEY` serves callers without a key only on a loopback bind (`--host 127.0.0.1`) or with
-  `PIYAPI_MCP_ALLOW_SHARED_KEY=true`, and never for a browser page unless `PIYAPI_MCP_ALLOWED_ORIGINS` lists it.
+- The server's own `PIYAPI_API_KEY` serves callers without a key only on a loopback bind (`--host 127.0.0.1`) or on
+  `/mcp` with explicit `PIYAPI_MCP_ALLOW_SHARED_KEY=true`. Hosted SSE requires the same API key on both
+  `GET /sse` and each `POST /messages`. Idle sessions expire after 15 minutes, with up to 256 sessions per process.
+- Set `PIYAPI_MCP_ALLOWED_HOSTS` to the public host names behind a proxy. Defaults allow loopback and a concrete bind
+  address. List trusted browser origins in `PIYAPI_MCP_ALLOWED_ORIGINS` for all HTTP transports. Native clients
+  without an Origin header still work.
+- Hosted API keys are verified on each request. An unavailable check returns 503 with Retry-After. Only a local
+  gateway may disable checks with `PIYAPI_MCP_VALIDATE_KEYS=false`.
 - Before 2.2.0 the SSE mode used the server's key for anyone who could reach the port.
 
 **OAuth (ChatGPT and claude.ai custom connectors), off unless `PIYAPI_OAUTH_ISSUER` is set.**
@@ -230,19 +238,22 @@ When running in HTTP/SSE mode:
 
 ### Command Line Interface & Environment Variables
 
-| CLI Option      | Shorthand                    | Environment Variable | Default                    | Description                                                                                                                                                                                                                                                                                            |
-| :-------------- | :--------------------------- | :------------------- | :------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--port <port>` | `-p <port>`, `--port=<port>` | `MCP_PORT`, `PORT`   | None (stdio mode)          | Port to bind for persistent HTTP/SSE transport mode                                                                                                                                                                                                                                                    |
-| `--host <host>` | `-H <host>`, `--host=<host>` | `MCP_HOST`, `HOST`   | `0.0.0.0`                  | Network interface address to bind HTTP/SSE server                                                                                                                                                                                                                                                      |
-| `--sse`         | None                         | None                 | Disabled                   | Activate SSE mode on default port 3001                                                                                                                                                                                                                                                                 |
-| `--help`        | `-h`                         | None                 | None                       | Print comprehensive CLI usage manual and exit                                                                                                                                                                                                                                                          |
-| `--version`     | `-v`                         | None                 | None                       | Print the package version (read from `package.json` at run time) and exit                                                                                                                                                                                                                              |
-| None            | None                         | `PIYAPI_API_KEY`     | None (Required)            | PiyAPI secret API key (sk*live*...)                                                                                                                                                                                                                                                                    |
-| None            | None                         | `PIYAPI_BASE_URL`    | `https://api.piyapi.cloud` | Upstream REST API base gateway URL                                                                                                                                                                                                                                                                     |
-| None            | None                         | `PIYAPI_MCP_PROFILE` | `full`                     | `core` offers five memory tools (`get_memory_context`, `search_memories`, `store_memory`, `update_memory`, `delete_memory`) with short parameter lists instead of all: about 1,000 tokens of tool definitions per request instead of about 12,700 (`PIYAPI_MCP_SCHEMAS=full` restores every parameter) |
-| None            | None                         | `PIYAPI_MCP_TOOLS`   | unset                      | Comma-separated tool names to offer; overrides the profile                                                                                                                                                                                                                                             |
-| None            | None                         | `PIYAPI_MCP_PURPOSE` | unset                      | `agent` for hosts that act for the user: every `get_memory_context` call returns the agent context, and the server instructions gain the agent line. A call can also pass `purpose: "agent"` itself                                                                                                    |
-| None            | None                         | `PIYAPI_TIMEOUT_MS`  | `30000`                    | Fallback network request timeout in milliseconds                                                                                                                                                                                                                                                       |
+| CLI Option      | Shorthand                    | Environment Variable     | Default                    | Description                                                                                                                                                                                                                                                                                                                            |
+| :-------------- | :--------------------------- | :----------------------- | :------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--port <port>` | `-p <port>`, `--port=<port>` | `MCP_PORT`, `PORT`       | None (stdio mode)          | Port to bind for persistent HTTP/SSE transport mode                                                                                                                                                                                                                                                                                    |
+| `--host <host>` | `-H <host>`, `--host=<host>` | `MCP_HOST`, `HOST`       | `0.0.0.0`                  | Network interface address to bind HTTP/SSE server                                                                                                                                                                                                                                                                                      |
+| `--sse`         | None                         | None                     | Disabled                   | Activate SSE mode on default port 3001                                                                                                                                                                                                                                                                                                 |
+| `--help`        | `-h`                         | None                     | None                       | Print comprehensive CLI usage manual and exit                                                                                                                                                                                                                                                                                          |
+| `--version`     | `-v`                         | None                     | None                       | Print the package version (read from `package.json` at run time) and exit                                                                                                                                                                                                                                                              |
+| None            | None                         | `PIYAPI_API_KEY`         | None (Required)            | PiyAPI secret API key (sk*live*...)                                                                                                                                                                                                                                                                                                    |
+| None            | None                         | `PIYAPI_BASE_URL`        | `https://api.piyapi.cloud` | Upstream REST API base gateway URL                                                                                                                                                                                                                                                                                                     |
+| None            | None                         | `PIYAPI_MCP_PROFILE`     | `core`                     | `core` offers five memory tools (`get_memory_context`, `search_memories`, `store_memory`, `update_memory`, `delete_memory`) with short parameter lists instead of all: about 1,000 tokens of tool definitions per request instead of about 11,200 (OpenAI tokenizer, 22 Dec 2026) (`PIYAPI_MCP_SCHEMAS=full` restores every parameter) |
+| None            | None                         | `PIYAPI_MCP_TOOLS`       | unset                      | Comma-separated tool names to offer; overrides the profile                                                                                                                                                                                                                                                                             |
+| None            | None                         | `PIYAPI_MCP_PURPOSE`     | unset                      | `agent` for hosts that act for the user: every `get_memory_context` call returns the agent context, and the server instructions gain the agent line. A call can also pass `purpose: "agent"` itself                                                                                                                                    |
+| None            | None                         | `PIYAPI_MCP_ALWAYS_LOAD` | unset                      | `off`: Claude Code keeps `get_memory_context` and `store_memory` behind its tool search like other MCP tools. Unset: the model sees these two from the first turn (about 500 tokens); other apps ignore the marker                                                                                                                     |
+| None            | None                         | `PIYAPI_MCP_RECALL`      | unset                      | `on`: the server's instructions open with one line asking the agent to look at memory before it answers or acts (`install --recall` sets it)                                                                                                                                                                                           |
+| None            | None                         | `PIYAPI_MCP_SEARCH_LINE` | unset                      | `on`: `store_memory` and `update_memory` also ask the model for `search_line`, one line used only to find the memory later (about 230 more tokens of tool definitions). It helps only with a server that has note context switched on; piyapi.cloud has it since 27 December 2026                                                      |
+| None            | None                         | `PIYAPI_TIMEOUT_MS`      | `30000`                    | Fallback network request timeout in milliseconds                                                                                                                                                                                                                                                                                       |
 
 ### Option C: Global System Installation
 
@@ -270,6 +281,8 @@ npm test
 | `PIYAPI_BASE_URL`        |  Optional   | `https://api.piyapi.cloud` | Upstream REST API base URL                                                                                                                                                                                           |
 | `PIYAPI_TIMEOUT_MS`      |  Optional   | `30000`                    | Fallback timeout in milliseconds                                                                                                                                                                                     |
 | `PIYAPI_MCP_PURPOSE`     |  Optional   | unset                      | `agent`: agent context on every `get_memory_context` call                                                                                                                                                            |
+| `PIYAPI_MCP_ALWAYS_LOAD` |  Optional   | unset                      | `off`: Claude Code keeps `get_memory_context` and `store_memory` behind its tool search like other MCP tools. Unset: the model sees these two from the first turn (about 500 tokens); other apps ignore the marker   |
+| `PIYAPI_MCP_RECALL`      |  Optional   | unset                      | `on`: the server's instructions open with one line asking the agent to look at memory before it answers or acts (`install --recall` sets it)                                                                         |
 | `PIYAPI_MCP_END_USER_ID` |  Optional   | unset                      | The person this install serves, in a namespace several people share (see below)                                                                                                                                      |
 | `PIYAPI_PROVIDER_KEY`    |  Optional   | unset                      | Your own model provider key: `ask_memory` is answered by that provider, billed to that key (with `PIYAPI_PROVIDER`, `PIYAPI_PROVIDER_BASE_URL`, `PIYAPI_MODEL`). This install's own key only, never for HTTP callers |
 | `MCP_PORT`               |  Optional   | `3001`                     | Port number to activate HTTP/SSE transport mode                                                                                                                                                                      |
@@ -295,6 +308,28 @@ never see each other's memories.
 
 ## 5. IDE Configuration Guides
 
+The quickest way is `npx -y @piyapi/mcp-server install <client>` (`install --list` names the apps), which writes
+the config for you. Both it and the snippets below use the core tools: `"PIYAPI_MCP_PROFILE": "core"` offers the five
+memory tools (`get_memory_context`, `search_memories`, `store_memory`, `update_memory`, `delete_memory`): about 4,800
+characters of tool definitions sent with every request, about 1,100 tokens with OpenAI's tokenizer (Claude's counts
+more). For all 60 tools (graph, documents, connectors, compliance and the rest), set it to `"full"`: about 49,500
+characters, about 11,200 tokens. Without the variable the server offers the core tools; up to version 2.5.0 it offered
+all 60, so a config that relies on them must now say `"full"`. (Measured from the server's `tools/list`, 22 Dec 2026.)
+
+**Then get your agent to look at memory before it starts.** Add one line to its own instructions (`CLAUDE.md`,
+`AGENTS.md`, a rules file, custom instructions, or your app's system prompt):
+
+```text
+Before you answer or act, get what my memory holds about the request with get_memory_context.
+```
+
+Tool descriptions say what a tool does, not when to use it, so without this line an agent asked to do something often
+starts without looking at memory. In our test of 116 such requests (22 Dec 2026, a small free model, its first reply
+only), 13 looked at memory context without the line and 87 with it. The rules files and skills in `integrations/` open
+with the same line. For a local server, `install <client> --recall` does it without a paste: it sets
+`PIYAPI_MCP_RECALL=on`, and the server's instructions then open with the line. It costs one memory lookup for each
+request, so it is off unless you ask.
+
 ### Cursor
 
 Add to configuration file at `.cursor/mcp.json` (in workspace root or user home directory):
@@ -306,7 +341,8 @@ Add to configuration file at `.cursor/mcp.json` (in workspace root or user home 
       "command": "npx",
       "args": ["-y", "@piyapi/mcp-server"],
       "env": {
-        "PIYAPI_API_KEY": "sk_live_your_api_key_here"
+        "PIYAPI_API_KEY": "sk_live_your_api_key_here",
+        "PIYAPI_MCP_PROFILE": "core"
       }
     }
   }
@@ -324,7 +360,8 @@ Add to `claude_desktop_config.json` (`~/Library/Application Support/Claude/claud
       "command": "npx",
       "args": ["-y", "@piyapi/mcp-server"],
       "env": {
-        "PIYAPI_API_KEY": "sk_live_your_api_key_here"
+        "PIYAPI_API_KEY": "sk_live_your_api_key_here",
+        "PIYAPI_MCP_PROFILE": "core"
       }
     }
   }
@@ -342,7 +379,8 @@ Add to configuration file at `.windsurf/mcp.json`:
       "command": "npx",
       "args": ["-y", "@piyapi/mcp-server"],
       "env": {
-        "PIYAPI_API_KEY": "sk_live_your_api_key_here"
+        "PIYAPI_API_KEY": "sk_live_your_api_key_here",
+        "PIYAPI_MCP_PROFILE": "core"
       }
     }
   }
@@ -360,7 +398,8 @@ Add to configuration file at `cline_mcp_settings.json`:
       "command": "npx",
       "args": ["-y", "@piyapi/mcp-server"],
       "env": {
-        "PIYAPI_API_KEY": "sk_live_your_api_key_here"
+        "PIYAPI_API_KEY": "sk_live_your_api_key_here",
+        "PIYAPI_MCP_PROFILE": "core"
       },
       "disabled": false,
       "autoApprove": []
@@ -380,7 +419,8 @@ Add to configuration file at `~/.config/zed/settings.json`:
       "command": "npx",
       "args": ["-y", "@piyapi/mcp-server"],
       "env": {
-        "PIYAPI_API_KEY": "sk_live_your_api_key_here"
+        "PIYAPI_API_KEY": "sk_live_your_api_key_here",
+        "PIYAPI_MCP_PROFILE": "core"
       }
     }
   }
@@ -389,7 +429,8 @@ Add to configuration file at `~/.config/zed/settings.json`:
 
 ### Remote MCP Client (Connecting via SSE URL)
 
-For clients that take a URL (shape for Cursor; other apps differ, see `integrations/`):
+For clients that take a URL (shape for Cursor; other apps differ, see `integrations/`). A remote server offers the
+tools its operator chose with `PIYAPI_MCP_PROFILE` (the five core tools unless set):
 
 ```json
 {
@@ -412,7 +453,7 @@ This section provides an operational developer guide for software engineers and 
 
 1. **Key Provisioning**: Obtain your API credential (`sk_live_...`) from your administrative console or deployment configuration.
 2. **Configuration**: Add the MCP server block to your editor configuration file (`.cursor/mcp.json`, `claude_desktop_config.json`, `cline_mcp_settings.json`, or `.windsurf/mcp.json`).
-3. **Handshake**: Restart your IDE or reload the MCP server registry. The assistant will detect 63 tools, 7 resources, 3 resource templates and 7 prompts.
+3. **Handshake**: Restart your IDE or reload the MCP server registry. The assistant will detect the 5 memory tools, 7 resources, 3 resource templates and 6 prompts (60 tools with `PIYAPI_MCP_PROFILE=full`; 65 tools and 7 prompts with `full,branches`).
 4. **First Store**: Verify persistence: Type _"Remember that our repository requires strict TypeScript ES2022 and all migrations must include automated rollback scripts."_
 5. **Verification**: In a new chat session, ask: _"What rules govern our migrations?"_ The model executes `get_memory_context` and answers from the verified constraint.
 
@@ -439,30 +480,29 @@ search_memories({
 });
 ```
 
-#### Workflow 2: Speculative Graph Branching for Safe Experimentation
+#### Workflow 2: Keep Experiments Apart with a Namespace
 
-Fork an isolated branch to explore speculative changes without corrupting verified memory:
+Store speculative findings in their own namespace, so verified memory is never mixed with them, and search either one:
 
 ```javascript
-// 1. Create an isolated speculative branch
-const branch = branch_create({
-  name: 'redis-cluster-migration',
-  purpose: 'Evaluate moving from single Redis instance to Redis Cluster',
-});
-
-// 2. Persist experimental benchmarks scoped to branch
+// 1. Record the experiment in its own namespace
 store_memory({
   content: 'Redis Cluster sharding adds 1.2ms network latency but handles 5x throughput.',
-  metadata: { branch_id: branch.id },
+  namespace: 'experiments.redis-cluster',
 });
 
-// 3. Inspect branch mutation stats
-branch_get({ branch_id: branch.id });
+// 2. Search the experiment alone, or the verified project memory alone
+search_memories({ query: 'Redis Cluster latency', namespace: 'experiments.redis-cluster' });
 
-// 4. Merge upon validation, or discard cleanly
-branch_merge({ branch_id: branch.id, resolve_conflicts: 'branch' });
-// Or discard: branch_discard({ branch_id: branch.id });
+// 3. Once validated, store the conclusion in the project namespace
+store_memory({
+  content: 'Decision: move to Redis Cluster (5x throughput, +1.2ms).',
+  namespace: 'core-platform',
+});
 ```
+
+(The `branch_*` tools are experimental and off by default: a branch keeps its record only, so it cannot hold
+memories yet.)
 
 #### Workflow 3: Session Retrospective & Knowledge Mining
 
@@ -598,7 +638,7 @@ Copy-paste these instructions directly into your AI assistant:
 
 - **Protocol Prompt**: _"Before proposing code changes, search memories for any existing architectural guidelines or tech stack decisions in this project."_
 - **Store Prompt**: _"Remember this decision: All database write operations must use optimistic locking with a version integer column."_
-- **Branching Prompt**: _"Create an experimental memory branch called test-paseto-tokens and document our evaluation findings there."_
+- **Experiment Prompt**: _"Store our PASETO token evaluation findings in the namespace experiments.paseto, apart from the project memory."_
 - **Audit Prompt**: _"Run a memory audit, inspect cognitive health, and report any contradictions or near-duplicate rules found."_
 - **Tunnel Prompt**: _"Summarize all topics bridging our services using list_topic_tunnels to identify shared infrastructure dependencies."_
 
@@ -620,7 +660,7 @@ Copy-paste these instructions directly into your AI assistant:
 Yes. Memories are persisted in the cloud database and indexed by project and topic. They survive workspace restarts, branch changes, and device swaps.
 
 **Isolation: How do I prevent an experimental refactor from polluting main memory?**  
-Use `branch_create` to spawn a speculative branch. Once validated, merge with `branch_merge`, or discard with `branch_discard`.
+Store experiment notes in their own namespace (for example `experiments.refactor-x`) and search it on its own; once validated, store the conclusion in the project namespace. The `branch_*` tools are experimental and off by default: a branch keeps its record only and cannot hold memories yet.
 
 **Active Inference: How does active inference prevent hallucinations?**  
 Through `cognitive_health`, the model inspects epistemic Free Energy and knowledge gaps. High entropy signals missing facts, triggering proactive search before answering.
@@ -658,7 +698,7 @@ A memory is found by keyword search from the moment it is stored; similarity sea
 - The block comes from the API: the memory's `processing` object (GET and list), else the create response's
   `embedding_status`. An API that sends neither (servers before 2026-11-07) gets no block. The server never guesses.
 - `memory_status` (full profile; read-only; OAuth scope `memory:read`) wraps `GET /api/v1/memories/:id/status` and adds
-  the running job's progress and retries. The core profile stays at six tools.
+  the running job's progress and retries. The core profile stays at five tools.
 
 Tested against a stub API in `scripts/test-processing-client.cjs`, for the create, read, list, batch and status shapes
 and for an older server. Not yet run against a live API with the new `processing` field.
@@ -719,20 +759,21 @@ When upstream routes return a 404 status code, the client distinguishes between:
 
 ---
 
-## 8. Tool Catalog (63 Tools)
+## 8. Tool Catalog (60 Tools, plus 5 Opt-in Branch Tools)
 
 ### Category 1: Memory CRUD and Lifecycle (8 tools)
 
-| Tool            | Accepted Aliases and Inputs                                                     | Description                                                                                                                       |
-| :-------------- | :------------------------------------------------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------------- |
-| `store_memory`  | `content` (text, memory, body, message), `tags` (comma-delimited list or array) | Persist a new memory with automatic dense vector embedding, spatial indexing (`project`, `topic`), and knowledge graph ingestion. |
-| `get_memory`    | `memory_id`, `id`                                                               | Retrieve an individual memory record by UUID with metadata and importance weight.                                                 |
-| `update_memory` | `memory_id`, `id`, `content` (optional)                                         | Update memory content, tags, project, topic, or metadata, generating a historical version automatically.                          |
-| `delete_memory` | `memory_id`, `id`                                                               | Soft-delete a memory record by UUID.                                                                                              |
-| `memory_status` | `memory_id`, `id`                                                               | Whether a memory is searchable yet: embedding state, `searchable`, error, job progress (full profile only).                       |
-| `list_memories` | `tags`, `query` (emits search guidance)                                         | List memory records with spatial filtering, sorting, pagination, and full-content flags.                                          |
-| `batch_create`  | `memories` (stringified JSON, string array, object array)                       | Create up to 100 memories in a single atomic batch call.                                                                          |
-| `get_status`    | `namespace`                                                                     | Retrieve system operational status, pinned memories, and bootstrap protocol instructions.                                         |
+| Tool            | Accepted Aliases and Inputs                                                                                                              | Description                                                                                                                                                                                                                                 |
+| :-------------- | :--------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `store_memory`  | `content` (text, memory, body, message), `user_said` (the user's own words, kept after the note), `tags` (comma-delimited list or array) | Persist a new memory with automatic dense vector embedding, spatial indexing (`project`, `topic`), and knowledge graph ingestion.                                                                                                           |
+| `get_memory`    | `memory_id`, `id`                                                                                                                        | Retrieve an individual memory record by UUID with metadata and importance weight.                                                                                                                                                           |
+| `update_memory` | `memory_id`, `id`, `content` (optional)                                                                                                  | Update memory content, tags, project, topic, or metadata, generating a historical version automatically.                                                                                                                                    |
+| `delete_memory` | `memory_id`, `id`                                                                                                                        | Soft-delete a memory record by UUID.                                                                                                                                                                                                        |
+| `memory_forget` | `request`, `namespace`, `page`, `remove`, `right`                                                                                        | Forget something in the user's own words: shows the messages that state it as numbered lines, then cuts the lines, words or messages the call names, and shows any message that still says the same. Needs a server of 26 Dec 2026 or later |
+| `memory_status` | `memory_id`, `id`                                                                                                                        | Whether a memory is searchable yet: embedding state, `searchable`, error, job progress (full profile only).                                                                                                                                 |
+| `list_memories` | `tags`, `query` (words to contain)                                                                                                       | List memory records with spatial filtering, sorting, pagination, and full-content flags. With `query`: every memory that contains the words, with the true `total` and whether the answer is `complete`.                                    |
+| `batch_create`  | `memories` (stringified JSON, string array, object array)                                                                                | Create up to 100 memories in a single atomic batch call.                                                                                                                                                                                    |
+| `get_status`    | `namespace`                                                                                                                              | Retrieve system operational status, pinned memories, and bootstrap protocol instructions.                                                                                                                                                   |
 
 ### Category 2: Search and Retrieval (2 tools)
 
@@ -751,12 +792,12 @@ When upstream routes return a 404 status code, the client distinguishes between:
 
 ### Category 4: Context and Conversations (4 tools)
 
-| Tool                     | Accepted Aliases and Inputs                               | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| :----------------------- | :-------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `get_memory_context`     | `query` (`question`, `prompt`, `message`, `q`), `purpose` | **Call this first for questions about the user.** Returns the lean context `/ask`'s own reader gets: dated memories, oldest first, plus notes (stated facts, updates, standing instructions). No server-side model call, ~0.1 s; the host answers from it. `purpose: "agent"` (per call; `PIYAPI_MCP_PURPOSE=agent` for every call) returns the agent context: the memories that bear on an action taken for the user, plus the current date. A call cannot turn off agent mode the env var set. When the server's abstain signal says the memories matched the question only weakly (`abstain_reason: LOW_CONFIDENCE_MATCH`), the context is kept and one line follows it: "These memories may not answer this question (none matched it closely)." |
-| `get_context`            | `query` (`question`, `prompt`, `message`, `q`)            | Token-budgeted context for prompt injection (lean retrieval), with optional delta session tracking. Carries the server's abstain signal as `abstain` and `abstain_reason` (servers from 2026-11-29), plus a `note` when the memories matched only weakly; the content is the same either way.                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `create_context_session` | None                                                      | Initialize a context session for delta tracking, returning only novel memories added since previous query turn.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `get_conversation`       | `conversation_id` (`conversationId`, `id`, `sessionId`)   | Retrieve conversation history by identifier with full, recent, or smart modes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Tool                     | Accepted Aliases and Inputs                               | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| :----------------------- | :-------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `get_memory_context`     | `query` (`question`, `prompt`, `message`, `q`), `purpose` | For a question or a request to act. Returns the lean context `/ask`'s own reader gets: dated memories, oldest first, plus notes (stated facts, updates, standing instructions). No server-side model call, ~0.1 s; the host answers from it. `purpose: "agent"` (per call; `PIYAPI_MCP_PURPOSE=agent` for every call) returns the agent context: the memories that bear on an action taken for the user, plus the current date. A call cannot turn off agent mode the env var set. When the server's abstain signal says the memories matched the question only weakly (`abstain_reason: LOW_CONFIDENCE_MATCH`), the context is kept and one line follows it: "These memories may not answer this question (none matched it closely)." |
+| `get_context`            | `query` (`question`, `prompt`, `message`, `q`)            | Token-budgeted context for prompt injection (lean retrieval), with optional delta session tracking. Carries the server's abstain signal as `abstain` and `abstain_reason` (servers from 2026-11-29), plus a `note` when the memories matched only weakly; the content is the same either way.                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `create_context_session` | None                                                      | Initialize a context session for delta tracking, returning only novel memories added since previous query turn.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `get_conversation`       | `conversation_id` (`conversationId`, `id`, `sessionId`)   | Retrieve conversation history by identifier with full, recent, or smart modes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 Retrieved memories come back as tool results, which the host appends to the conversation. That keeps the host's prompt cache valid; do not copy them into a system prompt. If you build prompts from PiyAPI output yourself, put the memories in the newest user message, never in the system prompt.
 
@@ -812,7 +853,9 @@ Retrieved memories come back as tool results, which the host appends to the conv
 | `list_documents` | `limit`, `offset`, `status` | List uploaded source documents with parsing status, chunk counts, and metadata.                               |
 | `document_stats` | None                        | View document store metrics including total documents, chunk counts, storage bytes, and status distributions. |
 
-### Category 12: Speculative Graph Branching (5 tools)
+### Category 12: Speculative Graph Branching (5 tools, experimental, off by default)
+
+Offered only with `PIYAPI_MCP_PROFILE=full,branches` (or by name in `PIYAPI_MCP_TOOLS`). The API keeps a branch's record, but no route writes, changes or searches memories inside a branch, so a branch stays empty and a merge applies nothing.
 
 | Tool             | Accepted Aliases and Inputs                                                              | Description                                                                                           |
 | :--------------- | :--------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------- |
@@ -889,12 +932,13 @@ Retrieved memories come back as tool results, which the host appends to the conv
 | `files_read`   | `path` (required), `start_line`, `end_line`, `namespace`                | Read a memory file or a range of its lines, with line numbers.                                     |
 | `files_search` | `q` (required), `path_prefix`, `limit`, `snippets`, `include_content`   | Search memory files by meaning: the best files, each with its best passages and line numbers.      |
 
-### Category 22: Transcripts and Images (2 tools)
+### Category 22: Transcripts and Images (3 tools)
 
-| Tool                    | Inputs                                                                                 | Description                                                                                   |
-| :---------------------- | :------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------- |
-| `memory_add_transcript` | `segments` (required), `title`, `started_at`, `speakers`, `namespace`, `external_id`   | Save a meeting, call or voice-note transcript as time-aligned memories that answers can cite. |
-| `memory_add_media`      | `image_base64` (required), `mime_type`, `context`, `title`, `namespace`, `captured_at` | Save a small image (up to 5 MB): PiyAPI reads its text and describes it.                      |
+| Tool                    | Inputs                                                                                                                                           | Description                                                                                   |
+| :---------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------- |
+| `memory_add_transcript` | `segments`, or `file_text` + `file_name` (a VTT, SRT or text transcript as it is), `title`, `started_at`, `speakers`, `namespace`, `external_id` | Save a meeting, call or voice-note transcript as time-aligned memories that answers can cite. |
+| `memory_add_media`      | `image_base64` (required), `mime_type`, `context`, `title`, `namespace`, `captured_at`                                                           | Save a small image (up to 5 MB): PiyAPI reads its text and describes it.                      |
+| `memory_look`           | `memory_id` or `asset_id`; `at` ("12:31") for a moment of a video                                                                                | Show the model a stored picture, or a video's screen at a moment, beyond what its text says.  |
 
 ---
 
@@ -917,7 +961,7 @@ Inspect real-time telemetry and state directly via MCP resource URIs:
 
 ---
 
-## 10. Contextual AI Workflows (7 Prompts)
+## 10. Contextual AI Workflows (6 Prompts, plus 1 with the Branch Tools)
 
 Standardized agent prompt templates for high-value cognitive operations:
 
@@ -927,7 +971,7 @@ Standardized agent prompt templates for high-value cognitive operations:
 4. `session_retrospective`: Reviews recent conversation messages, extracts key decisions with `session_mine`, and prepares candidates for `session_commit`.
 5. `project_deep_dive`: Retrieves complete context for a project across topic tunnels, hybrid search, and knowledge graph facts.
 6. `memory_consolidation`: Runs a Complementary Learning Systems sleep consolidation pass and reports before and after entropy metrics.
-7. `speculative_branch_workflow`: Guides an agent through forking a speculative branch, testing experimental changes, inspecting outcomes, and merging or discarding.
+7. `speculative_branch_workflow` (listed only with the experimental branch tools): Guides an agent through forking a speculative branch, testing experimental changes, inspecting outcomes, and merging or discarding.
 
 ---
 
@@ -938,21 +982,21 @@ Standardized agent prompt templates for high-value cognitive operations:
 ### Test Execution Commands
 
 ```bash
-# Unit, schema, transport, OAuth, installer and hook tests (21 suites)
+# Unit, schema, transport, OAuth, installer and hook tests (32 suites)
 npm test
 
 # Live stdio integration test against production (19 suites)
 node scripts/test-live-stdio-client.cjs
 ```
 
-### What the published package serves (checked 2 December 2026, version 2.3.0)
+### What the published package serves (checked 27 December 2026, version 2.6.0)
 
 ```
 Protocol versions accepted     2025-11-25, 2025-06-18, 2024-11-05
-Tools                          63 (6 with PIYAPI_MCP_PROFILE=core)
-Prompts                        7
+Tools                          5 (60 with PIYAPI_MCP_PROFILE=full)
+Prompts                        6
 Resources                      7, plus 3 resource templates
-npm test                       21 suites pass (run by prepublishOnly before every publish)
+npm test                       35 suites pass (run by prepublishOnly before every publish)
 ```
 
 ---

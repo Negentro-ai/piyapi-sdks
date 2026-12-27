@@ -2,13 +2,15 @@
 
 ## PIYAPI_PROTOCOL
 
-BEFORE responding about any person, project, technology decision, preference, or past event: call `search_memories` or `ask_memory` FIRST. Never guess from training data — verify against stored memories.
+Before you answer or act, get what my memory holds about the request with `get_memory_context`: people, projects, decisions, preferences, standing rules and dates that the request itself often leaves out. Do not guess; say so when memory has nothing.
+
+Put this in your agent's own instructions (`CLAUDE.md`, `AGENTS.md`, a rules file, custom instructions). The tool descriptions only say what each tool does.
 
 ## Quick Start
 
-1. Call `get_status` at the start of every conversation to load boot context (pinned facts + memory stats)
-2. Follow the PIYAPI_PROTOCOL above — always verify before answering
-3. Use `search_memories` for semantic search or `ask_memory` for natural language Q&A
+1. Follow the PIYAPI_PROTOCOL above. Give `get_memory_context` the request in the user's own words, plus a few `also_search` searches for what it depends on but does not say
+2. Use `search_memories` to browse memories or to find one to update or delete
+3. With the full tool set, `get_status` returns the pinned facts and memory stats
 4. Use `store_memory` when the user shares new facts, preferences, or decisions
 5. Use `update_memory` when the user corrects existing information
 6. Use `pin_memory` to pin critical facts that should always be loaded at boot
@@ -27,6 +29,7 @@ Use `project`, `topic`, and `memory_type` to organize and filter memories:
 
 | Need                             | Tool                                        |
 | -------------------------------- | ------------------------------------------- |
+| Context for a question or request| `get_memory_context`                        |
 | Boot context + protocol          | `get_status`                                |
 | Semantic/keyword search          | `search_memories`                           |
 | Natural language Q&A             | `ask_memory`                                |
@@ -41,6 +44,7 @@ Use `project`, `topic`, and `memory_type` to organize and filter memories:
 | Browse topics in a project       | `list_topics`                               |
 | Cross-project topic connections  | `list_topic_tunnels`                        |
 | Browse memories by project/topic | `list_memories` (with project/topic params) |
+| Every memory that mentions a name or word | `list_memories` (with `query`; `complete` says whether it is all of them) |
 | Mine dry-run candidate memories  | `session_mine`                              |
 | Review & propose candidate memory| `session_propose`                           |
 | Commit approved proposed memories| `session_commit`                            |

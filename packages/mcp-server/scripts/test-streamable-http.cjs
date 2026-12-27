@@ -6,9 +6,10 @@
  * used. Checks: caller keys reach the API, also for two callers at once; the process key is used only on a loopback
  * bind and never for a browser page; a public bind refuses callers without a key; Host checks; GET /mcp is 405; the
  * core profile's instructions name only its six tools; SSE sessions keep their key; a key the API refuses gets 401 on
- * initialize (and on /sse) before any tool is listed, checked once per key (keyCheck.ts, 14 Dec 2026).
+ * initialize (and on /sse) before any tool is listed, and protected sessions require the original credential.
  */
 
+require('./lib/echo-request-id.cjs'); // the stand-in API returns each request's id, as PiyAPI does
 const assert = require('assert');
 const http = require('http');
 const path = require('path');
@@ -22,6 +23,7 @@ const { SSEClientTransport } = require('@modelcontextprotocol/sdk/client/sse.js'
 
 const serverPath = path.resolve(__dirname, '../dist/index.js');
 const seen = [];
+const statusByKey = new Map();
 
 /**
  * Fake PiyAPI: remembers the key, answers every call with an empty result after `delayMs`; refuses (401) a key with
@@ -35,6 +37,10 @@ function startUpstream() {
       req.on('end', () => {
         const key = String(req.headers.authorization || '');
         seen.push({ path: req.url, key, body });
+        if (statusByKey.has(key)) {
+          res.writeHead(statusByKey.get(key)).end();
+          return;
+        }
         if (key.includes('revoked')) {
           res.writeHead(401, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'AUTHENTICATION_ERROR', message: 'Invalid API key' }));
@@ -142,6 +148,121 @@ const INIT = {
 const keysFor = (marker) =>
   seen.filter((s) => s.body.includes(marker)).map((s) => s.key.replace(/^Bearer /, ''));
 
+/** Exercise the real SSE transport with the same upstream as the streamable tests. */
+async function checkSseSecurity(port, upstreamPort) {
+  const { Server } = require('@modelcontextprotocol/sdk/server/index.js');
+  const { KeyValidator } = require('../dist/keyCheck.js');
+  const { startHttpServer } = require('../dist/http.js');
+  const base = 'http://127.0.0.1:' + port;
+  const headers = { Authorization: 'Bearer sk_session' };
+  const sessions = async (url) => (await (await fetch(url + '/health')).json()).active_sessions;
+  const before = await sessions(base);
+  for (const [status, want] of [
+    [403, 403],
+    [429, 503],
+    [500, 503],
+    [503, 503],
+  ]) {
+    statusByKey.set(headers.Authorization, status);
+    const refused = await fetch(base + '/sse', { headers });
+    assert.strictEqual(refused.status, want);
+    assert.strictEqual(await sessions(base), before);
+  }
+  statusByKey.delete(headers.Authorization);
+  const open = async (url) => {
+    const stream = await fetch(url + '/sse', { headers, signal: AbortSignal.timeout(10000) });
+    assert.strictEqual(stream.status, 200);
+    const reader = stream.body.getReader();
+    let data = '';
+    while (!data.includes('\n\n')) {
+      const part = await reader.read();
+      assert.ok(!part.done);
+      data += Buffer.from(part.value).toString();
+    }
+    return { reader, path: url + /^data: (.+)$/m.exec(data)[1] };
+  };
+  const post = async (path, auth) =>
+    (
+      await fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...auth },
+        body: JSON.stringify(INIT),
+      })
+    ).status;
+  const session = await open(base);
+  try {
+    assert.strictEqual(await post(session.path, {}), 401);
+    assert.strictEqual(await post(session.path, { Authorization: 'Bearer sk_other' }), 403);
+    assert.strictEqual(
+      await post(session.path, { ...headers, Origin: 'https://evil.example' }),
+      403
+    );
+    statusByKey.set(headers.Authorization, 429);
+    assert.strictEqual(await post(session.path, headers), 503);
+    statusByKey.delete(headers.Authorization);
+    assert.strictEqual(await post(session.path, { 'X-API-Key': 'sk_session' }), 202);
+    statusByKey.set(headers.Authorization, 401);
+    assert.strictEqual(await post(session.path, headers), 401);
+    assert.strictEqual(await sessions(base), before);
+  } finally {
+    await session.reader.cancel();
+    statusByKey.delete(headers.Authorization);
+  }
+  const server = await startHttpServer({
+    host: '127.0.0.1',
+    port: 0,
+    version: '1',
+    toolCount: 0,
+    resourceCount: 0,
+    promptCount: 0,
+    createServer: () => new Server({ name: 'session-test', version: '1' }, { capabilities: {} }),
+    processKey: () => 'sk_session',
+    keyValidator: new KeyValidator({ baseUrl: () => 'http://127.0.0.1:' + upstreamPort }),
+    maxSseSessions: 1,
+    sseIdleMs: 400,
+  });
+  try {
+    const url = 'http://127.0.0.1:' + server.address().port;
+    const one = await open(url);
+    // A matching process key may not take over a session opened with an explicit key.
+    assert.strictEqual(await post(one.path, {}), 401);
+    assert.strictEqual((await fetch(url + '/sse', { headers })).status, 503);
+    assert.ok((await one.reader.read()).done, 'idle expiry ends the stream');
+    assert.strictEqual(await sessions(url), 0);
+    assert.strictEqual(await post(one.path, headers), 404);
+    const next = await open(url);
+    await next.reader.cancel();
+    for (let i = 0; i < 50 && (await sessions(url)); i++)
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.strictEqual(await sessions(url), 0);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+  for (const reason of ['network', 'timeout', 'interrupted']) {
+    const validator = new KeyValidator({
+      timeoutMs: 20,
+      fetchFn: async (_url, { signal, redirect }) => {
+        assert.strictEqual(redirect, 'error');
+        if (reason === 'network') throw new Error('offline');
+        if (reason === 'interrupted') {
+          return {
+            status: 200,
+            text: async () => {
+              throw new Error('interrupted');
+            },
+          };
+        }
+        return new Promise((_resolve, reject) =>
+          signal.addEventListener('abort', () => reject(new Error('timeout')))
+        );
+      },
+    });
+    assert.strictEqual(await validator.check('sk_unavailable'), 'unknown');
+    assert.strictEqual(validator.size, 0);
+  }
+}
+
 async function run() {
   const upstream = await startUpstream();
   const upstreamPort = upstream.address().port;
@@ -149,7 +270,11 @@ async function run() {
   const PUB = 39872;
   const procs = [];
   try {
-    procs.push(await startMcp(LOOP, '127.0.0.1', upstreamPort));
+    procs.push(
+      await startMcp(LOOP, '127.0.0.1', upstreamPort, {
+        PIYAPI_MCP_ALLOWED_ORIGINS: 'https://app.example',
+      })
+    );
     procs.push(await startMcp(PUB, '0.0.0.0', upstreamPort));
     const loopUrl = `http://127.0.0.1:${LOOP}/mcp`;
 
@@ -236,7 +361,7 @@ async function run() {
     assert.strictEqual(noKeySse.status, 401);
     console.log('  [PASS]');
 
-    console.log('Test 7: a key the API refuses gets 401 before initialize; checked once per key');
+    console.log('Test 7: refused keys are cached and hosted keys are rechecked before initialize');
     const checksFor = (k) =>
       seen.filter(
         (x) =>
@@ -258,15 +383,37 @@ async function run() {
       headers: { Authorization: 'Bearer sk_revoked_1' },
     });
     assert.strictEqual(revokedSse.status, 401);
-    // A working key is asked about once, then served from memory.
+    // Hosted requests revalidate even recently accepted keys.
     const good1 = await rawPost(PUB, { Authorization: 'Bearer sk_good_7' }, INIT);
     const good2 = await rawPost(PUB, { Authorization: 'Bearer sk_good_7' }, INIT);
     assert.strictEqual(good1.status, 200, good1.body);
     assert.strictEqual(good2.status, 200, good2.body);
-    assert.strictEqual(checksFor('sk_good_7'), 1);
-    // An API that cannot answer says nothing about the key: served, and asked again next time.
+    assert.strictEqual(checksFor('sk_good_7'), 2);
+    statusByKey.set('Bearer sk_good_7', 401);
+    assert.strictEqual(
+      (await rawPost(PUB, { Authorization: 'Bearer sk_good_7' }, INIT)).status,
+      401
+    );
+    assert.strictEqual(
+      (await rawPost(PUB, { Host: 'unlisted.invalid', Authorization: 'Bearer sk_host' }, INIT))
+        .status,
+      403
+    );
+    assert.strictEqual(
+      (
+        await rawPost(
+          PUB,
+          { Origin: 'https://unlisted.invalid', Authorization: 'Bearer sk_origin' },
+          INIT
+        )
+      ).status,
+      403
+    );
+    await checkSseSecurity(PUB, upstreamPort);
+    // An API that cannot answer says nothing about the key: refused temporarily, then asked again.
     const outage = await rawPost(PUB, { Authorization: 'Bearer sk_outage_1' }, INIT);
-    assert.strictEqual(outage.status, 200, outage.body);
+    assert.strictEqual(outage.status, 503, outage.body);
+    assert.strictEqual(outage.headers['retry-after'], '3');
     await rawPost(PUB, { Authorization: 'Bearer sk_outage_1' }, INIT);
     assert.strictEqual(checksFor('sk_outage_1'), 2);
     // A server without /api-keys/self: one read of /memories decides.
@@ -297,7 +444,12 @@ async function run() {
     const fake = async (url, init) => {
       statuses.push([url, init.headers.Authorization]);
       const k = init.headers.Authorization;
-      return new Response('{}', { status: k.includes('bad') ? 401 : 200 });
+      return k.includes('bad')
+        ? Response.json(
+            { error: 'AUTHENTICATION_ERROR', requestId: init.headers['X-Request-ID'] },
+            { status: 401 }
+          )
+        : Response.json({ id: 'k', scopes: [] });
     };
     const v = new KeyValidator({
       fetchFn: fake,

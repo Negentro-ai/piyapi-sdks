@@ -4,6 +4,7 @@
  * so a full-pipeline request is turned lean). A JSON-string argument is parsed. fetch is stubbed: no network.
  * Loads the built ../dist/index.js, so run `npm run build` (tsc) first.
  */
+require('./lib/echo-request-id.cjs'); // the stand-in API returns each request's id, as PiyAPI does
 const assert = require('assert');
 
 process.env.PIYAPI_API_KEY = 'sk_test_fake';
@@ -22,9 +23,11 @@ global.fetch = async (url, init) => {
     ? { memory: { id: '11111111-1111-4111-8111-111111111111', namespace: 'n', content: 'c' } }
     : u.endsWith('/memories/batch')
       ? { successful: [], failed: [], summary: {} }
-      : u.endsWith('/search/hybrid')
+      : u.endsWith('/search/hybrid') || u.endsWith('/search/fuzzy')
         ? { results: [] }
-        : { answer: 'a', userMessage: 'ctx', systemPrompt: 's', sources: [] };
+        : u.includes('/memories?')
+          ? { memories: [] }
+          : { answer: 'a', userMessage: 'ctx', systemPrompt: 's', sources: [] };
   return new Response(JSON.stringify(reply), {
     status: 200,
     headers: { 'Content-Type': 'application/json' },
@@ -230,7 +233,13 @@ async function run() {
   console.log('  [PASS]');
 
   console.log('Test 9: refs_any (several records) on search, ask, context, list and fuzzy');
-  for (const name of ['search_memories', 'get_memory_context', 'ask_memory', 'list_memories', 'fuzzy_search']) {
+  for (const name of [
+    'search_memories',
+    'get_memory_context',
+    'ask_memory',
+    'list_memories',
+    'fuzzy_search',
+  ]) {
     const p = TOOLS.find((t) => t.name === name).inputSchema.properties.refs_any;
     assert.strictEqual(p && p.type, 'array', `${name} declares refs_any`);
   }
@@ -238,7 +247,11 @@ async function run() {
   const cut = [shipment, jira];
   await handleToolCall('search_memories', { query: 'status', refs_any: many });
   assert.deepStrictEqual(last().body.refs_any, cut);
-  await handleToolCall('ask_memory', { query: 'q', refs_any: JSON.stringify(many), context_mode: 'full' });
+  await handleToolCall('ask_memory', {
+    query: 'q',
+    refs_any: JSON.stringify(many),
+    context_mode: 'full',
+  });
   assert.deepStrictEqual(last().body.refs_any, cut);
   assert.strictEqual(last().body.contextMode, 'lean');
   await handleToolCall('get_memory_context', { query: 'q', refs_any: many, context_mode: 'full' });
@@ -246,12 +259,22 @@ async function run() {
   assert.strictEqual(last().body.contextMode, 'lean');
   await handleToolCall('list_memories', { namespace: 'ops', refs_any: many });
   assert.deepStrictEqual(JSON.parse(new URL(last().url).searchParams.get('refs_any')), cut);
-  await handleToolCall('fuzzy_search', { query: 'custms', refs_any: many, ref: jira, tags: ['ops'] });
+  await handleToolCall('fuzzy_search', {
+    query: 'custms',
+    refs_any: many,
+    ref: jira,
+    tags: ['ops'],
+  });
   assert.deepStrictEqual(last().body.refs_any, cut);
   assert.deepStrictEqual(last().body.ref, jira);
   assert.deepStrictEqual(last().body.tags, ['ops']);
   await handleToolCall('fuzzy_search', { query: 'custms' });
-  assert.deepStrictEqual(Object.keys(last().body).sort(), ['limit', 'query', 'threshold']);
+  assert.deepStrictEqual(Object.keys(last().body).sort(), [
+    'limit',
+    'maxTokens',
+    'query',
+    'threshold',
+  ]);
   console.log('  [PASS]');
 
   console.log('\nAll record-ref tests passed');

@@ -22,6 +22,16 @@ export function packageSpec(version: string = PACKAGE_VERSION): string {
 }
 export const KEY_PLACEHOLDER = 'YOUR_PIYAPI_API_KEY';
 
+/**
+ * One line that gets an agent to look at memory before it starts. The tool text only says what each tool does, because
+ * plugin directories refuse text that tells the model when to call one, and an agent asked to do something often starts
+ * without looking. So it is the user's to add: in their agent's own instructions, or with `install --recall`
+ * (PIYAPI_MCP_RECALL=on), which puts it at the top of this server's instructions. Measured 22 Dec 2026 on 116 requests
+ * to act: benchmarks/dolphin/official/lookup/mcp_host_probe.py.
+ */
+export const RECALL_RULE =
+  'Before you answer or act, get what my memory holds about the request with get_memory_context.';
+
 /** What every client entry is built from. */
 export interface ServerSettings {
   /** The key as it goes into the file (the real key, or KEY_PLACEHOLDER for examples). */
@@ -41,6 +51,7 @@ export interface ServerSettings {
  * @param o.profile
  * @param o.remote
  * @param o.baseUrl
+ * @param o.recall
  * @param o.version
  */
 export function serverSettings(o: {
@@ -48,16 +59,20 @@ export function serverSettings(o: {
   profile?: 'core' | 'full';
   remote?: string;
   baseUrl?: string;
+  /** Local server: put RECALL_RULE in its instructions. */
+  recall?: boolean;
   /** npx version pin: default this build's version; "latest" or "unpinned" (no pin) on request. */
   version?: string;
 }): ServerSettings {
   const key = o.apiKey?.trim() || KEY_PLACEHOLDER;
   const env: Record<string, string> = { PIYAPI_API_KEY: key };
-  if ((o.profile ?? 'core') === 'core') {
-    env.PIYAPI_MCP_PROFILE = 'core';
-  }
+  // Always written: what a server offers without it changed in 2.6.0 (all tools before, core since).
+  env.PIYAPI_MCP_PROFILE = o.profile ?? 'core';
   if (o.baseUrl) {
     env.PIYAPI_BASE_URL = o.baseUrl;
+  }
+  if (o.recall) {
+    env.PIYAPI_MCP_RECALL = 'on';
   }
   return { key, command: 'npx', args: ['-y', packageSpec(o.version)], env, remote: o.remote };
 }
@@ -207,7 +222,7 @@ export const CLIENTS: ClientDef[] = [
     entry: mcpServersEntry('serverUrl'),
     notes: [
       `Press refresh in the MCP servers panel. Windsurf became Devin Desktop on 2026-06-02; if the server does not appear there, run: devin mcp add piyapi -- npx -y ${packageSpec()} (and set PIYAPI_API_KEY).`,
-      'Devin Desktop allows at most 100 tools; the core profile uses 6.',
+      'Devin Desktop allows at most 100 tools; the core profile uses 5.',
     ],
     docs: 'https://docs.devin.ai/desktop/cascade/mcp',
   },

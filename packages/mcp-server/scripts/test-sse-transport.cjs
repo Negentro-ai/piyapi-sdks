@@ -171,7 +171,7 @@ async function run() {
       throw new Error(`Expected 200, got ${initialHealth.statusCode}: ${initialHealth.body}`);
     }
     const initialJson = JSON.parse(initialHealth.body);
-    if (initialJson.status !== 'ok' || initialJson.tools !== 63 || initialJson.active_sessions !== 0) {
+    if (initialJson.status !== 'ok' || initialJson.tools !== 5 || initialJson.active_sessions !== 0) {
       throw new Error(`Initial health mismatch: ${initialHealth.body}`);
     }
     console.log(`[PASS] Initial health verified: status=${initialJson.status}, tools=${initialJson.tools}, active_sessions=${initialJson.active_sessions}`);

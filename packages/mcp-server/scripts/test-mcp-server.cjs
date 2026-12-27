@@ -2,7 +2,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-const { TOOLS, PROMPTS, handleToolCall } = require('../dist/index.js');
+const { TOOLS, BRANCH_TOOLS, PROMPTS, BRANCH_PROMPTS, handleToolCall } = require('../dist/index.js');
 const { PiyAPIError } = require('../dist/api-client.js');
 
 async function runTests() {
@@ -10,7 +10,9 @@ async function runTests() {
 
   // Test 1: Tool Count & Uniqueness
   console.log('Test 1: Tool Count & Uniqueness');
-  const EXPECTED_TOOLS = 63; // keep in step with src/index.ts TOOLS (63 since list_record_refs, 2026-11-28)
+  // keep in step with src/index.ts TOOLS (63 since list_record_refs, 2026-11-28; 58 since the five branch_* tools
+  // became opt-in, BRANCH_TOOLS, 2026-12-21: the API keeps only a branch's record, nothing can be written into one)
+  const EXPECTED_TOOLS = 60;
   assert.strictEqual(TOOLS.length, EXPECTED_TOOLS, `Expected exactly ${EXPECTED_TOOLS} tools, found ${TOOLS.length}`);
   const toolNames = new Set();
   for (const t of TOOLS) {
@@ -21,7 +23,11 @@ async function runTests() {
     assert.ok(!toolNames.has(t.name), `Duplicate tool name detected: ${t.name}`);
     toolNames.add(t.name);
   }
-  console.log(`  [PASS] ${EXPECTED_TOOLS} unique tools verified`);
+  assert.deepStrictEqual(BRANCH_TOOLS.map(t => t.name), ['branch_create', 'branch_list', 'branch_get', 'branch_merge', 'branch_discard']);
+  for (const t of BRANCH_TOOLS) {
+    assert.ok(!toolNames.has(t.name), `${t.name} must not be in the default TOOLS`);
+  }
+  console.log(`  [PASS] ${EXPECTED_TOOLS} unique tools verified; branch tools opt-in`);
 
   // Test 2: IDE Schema Parity
   console.log('\nTest 2: IDE Schema Parity');
@@ -162,7 +168,7 @@ async function runTests() {
 
   // Test 7: Prompts Verification
   console.log('\nTest 7: MCP Prompts Verification');
-  assert.strictEqual(PROMPTS.length, 7, `Expected 7 prompts, found ${PROMPTS.length}`);
+  assert.strictEqual(PROMPTS.length, 6, `Expected 6 prompts, found ${PROMPTS.length}`);
   const promptNames = PROMPTS.map(p => p.name);
   assert.ok(promptNames.includes('summarize_namespace'));
   assert.ok(promptNames.includes('find_contradictions'));
@@ -170,8 +176,9 @@ async function runTests() {
   assert.ok(promptNames.includes('session_retrospective'));
   assert.ok(promptNames.includes('project_deep_dive'));
   assert.ok(promptNames.includes('memory_consolidation'));
-  assert.ok(promptNames.includes('speculative_branch_workflow'));
-  console.log('  [PASS] 7 standard AI context prompts verified');
+  assert.ok(!promptNames.includes('speculative_branch_workflow'), 'the branch prompt is listed only with the branch tools');
+  assert.deepStrictEqual(BRANCH_PROMPTS.map(p => p.name), ['speculative_branch_workflow']);
+  console.log('  [PASS] 6 standard AI context prompts verified');
 
   console.log('\n[PASS] ALL 7 TEST SUITES PASSED CLEANLY!\n');
 }

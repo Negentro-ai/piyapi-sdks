@@ -221,8 +221,16 @@ async function run() {
       assert.ok(h.timeout > 0 && h.timeout <= 60, `${event} timeout`);
     }
   }
-  assert.strictEqual(cc.Stop[0].hooks[0].async, true);
-  assert.strictEqual(cc.PreCompact[0].hooks[0].async, true);
+  // Synchronous, handing the send to a detached process: `claude -p` stops unfinished async hooks when it exits.
+  for (const [event, args] of [
+    ['Stop', 'capture --detach'],
+    ['PreCompact', 'capture --flush --detach'],
+  ]) {
+    const h = cc[event][0].hooks[0];
+    assert.ok(!h.async, `${event} is not async`);
+    assert.ok(h.command.endsWith(` ${args}`), `${event} runs ${args}`);
+    assert.ok(h.timeout <= 10, `${event} timeout`);
+  }
   const uc = readJson('claude-code/.claude-plugin/plugin.json').userConfig;
   for (const k of [
     'api_key',
@@ -242,12 +250,14 @@ async function run() {
   assert.strictEqual(read('cursor/hooks/piyapi-hook.cjs'), script);
   const codexHooks = readJson('openai/codex/hooks.json').hooks;
   assert.deepStrictEqual(Object.keys(codexHooks).sort(), [
+    'Interrupt',
     'SessionEnd',
     'SessionStart',
     'Stop',
     'UserPromptSubmit',
   ]);
   assert.ok(codexHooks.SessionEnd[0].hooks[0].timeout <= 3, 'Codex caps SessionEnd at 3 s');
+  assert.ok(codexHooks.Interrupt[0].hooks[0].timeout <= 3, 'Codex caps Interrupt at 3 s');
   const cursorHooks = readJson('cursor/hooks.json');
   assert.strictEqual(cursorHooks.version, 1);
   assert.deepStrictEqual(Object.keys(cursorHooks.hooks).sort(), [
@@ -276,7 +286,7 @@ async function run() {
     console.log('  skipped: no frontend/ in this checkout');
   } else {
     const rows = JSON.parse(fs.readFileSync(CATALOGUE, 'utf8'));
-    const { CLIENTS } = require('../dist/clients.js');
+    const { CLIENTS, RECALL_RULE } = require('../dist/clients.js');
     assert.ok(rows.length >= CLIENTS.length);
     const FIELDS = [
       'available',
@@ -324,6 +334,8 @@ async function run() {
         `catalogue lacks ${c.id}`
       );
     }
+    const page = fs.readFileSync(path.resolve(CATALOGUE, '..', '..', 'ConnectAgents.tsx'), 'utf8');
+    assert.ok(page.includes(`'${RECALL_RULE}'`), 'the connect page shows another recall line');
     console.log(
       `  [PASS] ${rows.length} rows, ${rows.filter((r) => r.checked).length} checked inside the app`
     );

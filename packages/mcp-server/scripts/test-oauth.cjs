@@ -19,6 +19,7 @@
  *   - with OAuth off: no metadata, and an OAuth token is refused with a clear message.
  */
 
+require('./lib/echo-request-id.cjs'); // the stand-in API returns each request's id, as PiyAPI does
 const assert = require('assert');
 const crypto = require('crypto');
 const http = require('http');
@@ -379,13 +380,13 @@ function startApi(state) {
     if (req.url === '/api/v1/search/hybrid' && body.includes('force-a-server-error')) {
       res.writeHead(500, {
         'Content-Type': 'application/json',
-        'X-Request-ID': 'req-oauth-test-1',
+        'X-Request-ID': req.headers['x-request-id'],
       });
       return res.end(
         JSON.stringify({
           error: 'INTERNAL',
           message: 'Search failed',
-          requestId: 'req-oauth-test-1',
+          requestId: req.headers['x-request-id'],
         })
       );
     }
@@ -426,6 +427,9 @@ function startApi(state) {
     }
     if (req.url.startsWith('/api/v1/memories/') && req.method === 'GET') {
       return send(404, { error: 'NOT_FOUND', message: 'Memory not found' });
+    }
+    if (req.url === '/api/v1/memories' && req.method === 'POST') {
+      return send(201, { memory: { id: MEMORY_A } });
     }
     return send(200, { results: [], memories: [], context: '', success: true });
   });
@@ -759,6 +763,8 @@ async function endToEnd() {
       contextTool.description
     );
     assert.ok(!/call this first/i.test(contextTool.description), contextTool.description);
+    // Nor are its tools put before the model unasked (the marker coding agents get: test-visible-tools.cjs).
+    assert.ok((await reader.listTools()).tools.every((t) => !t._meta));
     // An API error reaches an OAuth app without request ids or internal routes.
     const failed = await reader.callTool({
       name: 'search_memories',
@@ -767,7 +773,7 @@ async function endToEnd() {
     assert.strictEqual(failed.isError, true);
     assert.match(failed.content[0].text, /Search failed/);
     assert.ok(
-      !/requestId|req-oauth-test-1|\/search\/hybrid/.test(failed.content[0].text),
+      !/requestId|mcp-|\/search\/hybrid/.test(failed.content[0].text),
       failed.content[0].text
     );
     const del = await rawPost(
@@ -801,6 +807,10 @@ async function endToEnd() {
       'store_memory',
       'update_memory',
     ]);
+    // A directory's app is not asked for the user's own words beside the note (guidelines on collecting conversation).
+    const save = (await writer.listTools()).tools.find((t) => t.name === 'store_memory');
+    assert.ok(!('user_said' in save.inputSchema.properties));
+    assert.deepStrictEqual(save.inputSchema.required, ['content']);
     assert.deepStrictEqual((await writer.listResources()).resources, []);
     assert.deepStrictEqual((await writer.listResourceTemplates()).resourceTemplates, []);
     const apiBefore = state.apiCalls.length;
@@ -881,6 +891,9 @@ async function endToEnd() {
     const keyedContext = (await keyed.listTools()).tools.find(
       (t) => t.name === 'get_memory_context'
     );
+    assert.strictEqual(keyedContext._meta?.['anthropic/alwaysLoad'], true);
+    const keyedSave = (await keyed.listTools()).tools.find((t) => t.name === 'store_memory');
+    assert.deepStrictEqual(keyedSave.inputSchema.required, ['content', 'user_said']);
     assert.ok(
       keyedContext.description.startsWith('Returns the memories relevant'),
       keyedContext.description

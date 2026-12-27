@@ -5,13 +5,14 @@
  * test.
  *
  * Fixtures: Cursor pinned to 2.2.0 with the core profile; VS Code in JSONC (comments, trailing comma) unpinned with
- * the full profile; Codex TOML; Windsurf on an older API without /api-keys/self; Claude Code with a hosted endpoint in
+ * no profile; Codex TOML; Windsurf on an older API without /api-keys/self; Claude Code with a hosted endpoint in
  * .mcp.json (project scope); Zed's JSONC settings; Antigravity with only another server; Gemini with broken JSON.
  * Keys: valid (60 days), expiring (5 days), revoked (401), old server (404, then GET /memories), expired, placeholder,
  * unreachable API. npm: a newer latest, and offline. The CLI is also run as a process with npm pointed at a closed
  * port (offline) to check exit codes, --json, `doctor` and `--version`.
  */
 
+require('./lib/echo-request-id.cjs'); // the stand-in API returns each request's id, as PiyAPI does
 const assert = require('assert');
 const fs = require('fs');
 const http = require('http');
@@ -28,7 +29,7 @@ const {
 } = require('../dist/status.js');
 const { findClient } = require('../dist/clients.js');
 const { tomlTable } = require('../dist/install.js');
-const { readTomlServers, parseJsonLenient } = require('../dist/config-files.js');
+const { readTomlServers, parseJsonLenient, describeEntry } = require('../dist/config-files.js');
 
 const serverPath = path.resolve(__dirname, '../dist/index.js');
 const pkg = require('../package.json');
@@ -231,7 +232,18 @@ async function run() {
     );
     const vscode = loc('vscode', 'user').entries[0];
     assert.strictEqual(vscode.package_version, 'unpinned', 'JSONC read for status');
-    assert.strictEqual(vscode.profile, 'full');
+    // No profile named: the core tools since 2.6.0, every tool from a server pinned to an older version.
+    assert.strictEqual(vscode.profile, 'core');
+    const unnamed = (v) =>
+      describeEntry('piyapi', { command: 'npx', args: ['-y', `@piyapi/mcp-server@${v}`], env: {} })
+        .profile;
+    assert.deepStrictEqual(['1.9.0', '2.5.0', '2.6.0', '2.10.1', '3.0.0'].map(unnamed), [
+      'full',
+      'full',
+      'core',
+      'core',
+      'core',
+    ]);
     const codex = loc('codex', 'user').entries[0];
     assert.deepStrictEqual([codex.profile, codex.package_version], ['core', 'unpinned']);
     const windsurf = loc('windsurf', 'user').entries[0];
@@ -552,6 +564,8 @@ async function run() {
       { at: '2026-11-07T09:30:00.000Z', sessions: 2, sent: 10 }
     );
     assert.match(codex.last_capture.last_log, /ingest failed: timeout/);
+    // The queued message is counted, never shown.
+    assert.strictEqual(codex.last_capture.pending, 1);
     assert.strictEqual(by('cursor')[0].installed, true);
     assert.ok(
       r.warnings.some((w) => /claude-code hooks are version 2\.2\.9/.test(w)),
@@ -582,7 +596,7 @@ async function run() {
     assert.match(t, /Session hooks\n/);
     assert.match(
       t,
-      /\[ok\] {3}codex, user: installed, version \d+\.\d+\.\d+ \(~[/\\]\.codex[/\\]hooks\.json\); last capture 2026-11-07T09:30:00\.000Z \(2 session\(s\), 10 message\(s\) sent\)/
+      /\[ok\] {3}codex, user: installed, version \d+\.\d+\.\d+ \(~[/\\]\.codex[/\\]hooks\.json\); last capture 2026-11-07T09:30:00\.000Z \(2 session\(s\), 10 message\(s\) sent, 1 waiting\)/
     );
     assert.match(t, /claude-code: not installed \(they come with the piyapi-memory plugin\)/);
     assert.match(
@@ -705,6 +719,239 @@ async function run() {
       await run(home, ['--json'], { PATH: `${bin}:${process.env.PATH}` });
       assert.ok(fs.existsSync(marker), 'without --offline the claude CLI is asked');
     }
+  }
+  console.log('  [PASS]');
+
+  console.log('Test 8: Codex hook trust (Codex skips an untrusted hook without a message)');
+  {
+    const { runInstall } = require('../dist/install.js');
+    const { hooksStatus, codexHookHash, codexHookStates } = require('../dist/hooks.js');
+    // a. The hashes codex-cli 0.179.0 itself reported (app server hooks/list, 22 Dec 2026) for the copy-in example's
+    // five handlers: the reproduction must match Codex exactly or every check below is wrong.
+    const example = {
+      SessionStart: [
+        'startup|resume|clear|compact|fork',
+        {
+          type: 'command',
+          command: 'node ~/.codex/piyapi/piyapi-hook.cjs session-start --app codex',
+          timeout: 10,
+          statusMessage: 'Loading PiyAPI memory',
+        },
+        'sha256:66ce9779c826cdd32316b94bc602d33e5b2064f6fc06fa5ba7495975d559f1c5',
+      ],
+      UserPromptSubmit: [
+        undefined,
+        {
+          type: 'command',
+          command: 'node ~/.codex/piyapi/piyapi-hook.cjs prompt --app codex',
+          timeout: 5,
+        },
+        'sha256:6e731ff5c25e4eecbccf216a29e2c59f6ef31c12a688522bea3c88ed569ade86',
+      ],
+      Stop: [
+        undefined,
+        {
+          type: 'command',
+          command: 'node ~/.codex/piyapi/piyapi-hook.cjs response --app codex',
+          timeout: 10,
+        },
+        'sha256:7770c43dd7bc0e787a37a501a976a166376a461ee2a10f0aae1e411b4fc16fc3',
+      ],
+      Interrupt: [
+        undefined,
+        {
+          type: 'command',
+          command: 'node ~/.codex/piyapi/piyapi-hook.cjs interrupt --app codex',
+          timeout: 3,
+        },
+        'sha256:d6accdfb9e391b15f37abbbc4d38022f0ef6679b34c29d8735ff30bb1e2ccc66',
+      ],
+      SessionEnd: [
+        undefined,
+        {
+          type: 'command',
+          command: 'node ~/.codex/piyapi/piyapi-hook.cjs capture-final --app codex',
+          timeout: 3,
+        },
+        'sha256:8bba3bca2943544de68ffb774a369ada21f3f1e4a4aa79b789f0910ae299a4e1',
+      ],
+    };
+    for (const [event, [matcher, handler, want]] of Object.entries(example)) {
+      assert.strictEqual(codexHookHash(event, matcher, handler), want, event);
+    }
+    // Codex ignores a Stop matcher and clamps a SessionEnd or Interrupt timeout to 3 s, so neither changes the hash.
+    assert.strictEqual(codexHookHash('Stop', 'x', example.Stop[1]), example.Stop[2]);
+    assert.strictEqual(
+      codexHookHash('SessionEnd', undefined, { ...example.SessionEnd[1], timeout: 30 }),
+      example.SessionEnd[2]
+    );
+    assert.strictEqual(
+      codexHookHash('Interrupt', undefined, { ...example.Interrupt[1], timeout: 30 }),
+      example.Interrupt[2]
+    );
+
+    const home = tmp();
+    fs.mkdirSync(path.join(home, 'project'), { recursive: true });
+    const quiet = { home, cwd: path.join(home, 'project'), log: () => {}, isTTY: false };
+    assert.strictEqual(
+      await runInstall(['codex', '--yes'], { PIYAPI_API_KEY: 'sk_live_status0123456789' }, quiet),
+      0
+    );
+    const codexDir = path.join(home, '.codex');
+    const hooksFile = path.join(codexDir, 'hooks.json');
+    const toml = path.join(codexDir, 'config.toml');
+    const base = fs.existsSync(toml) ? fs.readFileSync(toml, 'utf8') : '';
+    const codexOf = (env = {}, h = home) =>
+      hooksStatus({ home: h, cwd: path.join(home, 'project'), env, claudePlugins: () => [] }).find(
+        (r) => r.app === 'codex' && r.scope === 'user'
+      );
+    const all = ['Interrupt', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit'];
+
+    // b. A fresh install has no trust records: all five are named, and status says where to trust them.
+    let c = codexOf();
+    assert.deepStrictEqual([...c.codex_trust.untrusted].sort(), all);
+    assert.strictEqual(c.missing_events, undefined, 'a fresh install has every hook');
+    const lines = [];
+    await runStatus(
+      ['--offline'],
+      {},
+      {
+        home,
+        cwd: path.join(home, 'project'),
+        log: (l) => lines.push(l),
+        fetch: fetchStub,
+        npmLatest: npmNewer,
+        now: NOW,
+        claudePlugins: () => [],
+      }
+    );
+    assert.match(
+      lines.join('\n'),
+      /codex hooks \(user\): Codex skips untrusted hooks without a message, and PiyAPI's .* hook\(s\) have no trust record in .*config\.toml\. Open \/hooks in Codex/
+    );
+
+    // c. Records in the form Codex writes, for the handlers as installed: nothing to report.
+    const doc = JSON.parse(fs.readFileSync(hooksFile, 'utf8'));
+    const label = {
+      SessionStart: 'session_start',
+      UserPromptSubmit: 'user_prompt_submit',
+      Stop: 'stop',
+      Interrupt: 'interrupt',
+      SessionEnd: 'session_end',
+    };
+    const real = fs.realpathSync(hooksFile);
+    const records = (keyPath, extra = () => '') =>
+      Object.entries(doc.hooks)
+        .map(([event, groups]) => {
+          const gi = groups.findIndex((g) =>
+            g.hooks.some((h) => /piyapi-hook\.cjs/.test(h.command))
+          );
+          const hi = groups[gi].hooks.findIndex((h) => /piyapi-hook\.cjs/.test(h.command));
+          const hash = codexHookHash(event, groups[gi].matcher, groups[gi].hooks[hi]);
+          return `\n[hooks.state.${JSON.stringify(`${keyPath}:${label[event]}:${gi}:${hi}`)}]\ntrusted_hash = "${hash}"\n${extra(event)}`;
+        })
+        .join('');
+    fs.writeFileSync(toml, `${base}\n[hooks.state]\n${records(real)}`);
+    assert.strictEqual(codexOf().codex_trust, undefined, 'all four trusted');
+
+    // d. A hook rewritten after it was trusted is "modified"; enabled = false is "disabled".
+    fs.writeFileSync(
+      toml,
+      `${base}\n${records(real, (e) => (e === 'SessionEnd' ? 'enabled = false\n' : ''))}`
+    );
+    const changed = JSON.parse(JSON.stringify(doc));
+    changed.hooks.Stop[0].hooks[0].timeout = 11;
+    fs.writeFileSync(hooksFile, JSON.stringify(changed, null, 2));
+    c = codexOf();
+    assert.deepStrictEqual(c.codex_trust.modified, ['Stop']);
+    assert.deepStrictEqual(c.codex_trust.disabled, ['SessionEnd']);
+    assert.deepStrictEqual(c.codex_trust.untrusted, []);
+    fs.writeFileSync(hooksFile, JSON.stringify(doc, null, 2));
+
+    // e. Hand-written forms: inline tables under [hooks.state] and dotted keys; a multi-line string that holds a
+    // look-alike table header is text, not a table.
+    const hashes = Object.fromEntries(
+      Object.entries(doc.hooks).map(([event, groups]) => [
+        event,
+        codexHookHash(event, groups[0].matcher, groups[0].hooks[0]),
+      ])
+    );
+    const k = (event) => JSON.stringify(`${real}:${label[event]}:0:0`);
+    fs.writeFileSync(
+      toml,
+      [
+        'developer_instructions = """',
+        `[hooks.state.${k('Stop')}]`,
+        'trusted_hash = "sha256:wrong"',
+        '"""',
+        `hooks.state.${k('SessionEnd')}.trusted_hash = '${hashes.SessionEnd}'`,
+        `hooks.state.${k('Interrupt')}.trusted_hash = "${hashes.Interrupt}"`,
+        '[hooks.state]',
+        `${k('SessionStart')} = { trusted_hash = "${hashes.SessionStart}" }`,
+        `${k('UserPromptSubmit')} = { enabled = true, trusted_hash = "${hashes.UserPromptSubmit}" } # trusted`,
+        `${k('Stop')} = {trusted_hash="${hashes.Stop}"}`,
+      ].join('\n')
+    );
+    assert.strictEqual(codexOf().codex_trust, undefined, 'hand-written forms read');
+
+    // f. CODEX_HOME through a symlink: Codex keys trust by the real path, and so does status.
+    if (process.platform !== 'win32') {
+      const link = path.join(tmp(), 'codex-link');
+      fs.symlinkSync(codexDir, link);
+      assert.strictEqual(codexOf({ CODEX_HOME: link }).codex_trust, undefined);
+      fs.writeFileSync(toml, base);
+      assert.deepStrictEqual([...codexOf({ CODEX_HOME: link }).codex_trust.untrusted].sort(), all);
+    }
+
+    // g. A config.toml that cannot be read: status cannot tell, so it says nothing (never a false alarm).
+    if (process.platform !== 'win32' && process.getuid && process.getuid() !== 0) {
+      fs.chmodSync(toml, 0o000);
+      try {
+        assert.strictEqual(codexOf().codex_trust, undefined);
+      } finally {
+        fs.chmodSync(toml, 0o600);
+      }
+    }
+    // h. No config.toml at all: no records, so all five are untrusted.
+    fs.rmSync(toml, { force: true });
+    assert.deepStrictEqual([...codexOf().codex_trust.untrusted].sort(), all);
+    assert.ok(codexHookStates('').size === 0);
+
+    // i. A hooks file from an earlier version, without the Interrupt hook: status names it and says how to add it.
+    const shipped = fs.readFileSync(hooksFile, 'utf8');
+    const older = JSON.parse(shipped);
+    delete older.hooks.Interrupt;
+    fs.writeFileSync(hooksFile, JSON.stringify(older, null, 2));
+    try {
+      assert.deepStrictEqual(codexOf().missing_events, ['Interrupt']);
+      const out = [];
+      await runStatus(
+        ['--offline'],
+        {},
+        {
+          home,
+          cwd: path.join(home, 'project'),
+          log: (l) => out.push(l),
+          fetch: fetchStub,
+          npmLatest: npmNewer,
+          now: NOW,
+          claudePlugins: () => [],
+        }
+      );
+      assert.match(
+        out.join('\n'),
+        /PiyAPI's Interrupt hook\(s\) are not in .*hooks\.json, so Codex does not run them \(installed by an earlier version; re-run install codex\)/
+      );
+      // Another app's handler on that event is not PiyAPI's.
+      older.hooks.Interrupt = [
+        { hooks: [{ type: 'command', command: 'node other.cjs', timeout: 3 }] },
+      ];
+      fs.writeFileSync(hooksFile, JSON.stringify(older, null, 2));
+      assert.deepStrictEqual(codexOf().missing_events, ['Interrupt']);
+    } finally {
+      fs.writeFileSync(hooksFile, shipped);
+    }
+    assert.strictEqual(codexOf().missing_events, undefined);
   }
   console.log('  [PASS]');
 

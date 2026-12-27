@@ -20,7 +20,7 @@ const path = require('path');
 const { spawn, spawnSync, execFileSync } = require('child_process');
 
 const { runInstall, mergeToml, tomlTable } = require('../dist/install.js');
-const { CLIENTS, findClient, serverSettings } = require('../dist/clients.js');
+const { CLIENTS, findClient, serverSettings, RECALL_RULE } = require('../dist/clients.js');
 
 const KEY = 'sk_live_0123456789abcdef';
 delete process.env.CODEX_HOME;
@@ -63,6 +63,11 @@ async function run() {
 
     const first = await install(home, [def.id]);
     assert.strictEqual(first.code, 0, `${def.id}: ${first.out}`);
+    assert.strictEqual(
+      first.out.split(RECALL_RULE).length,
+      2,
+      `${def.id}: recall line not shown once`
+    );
     const doc = readJson(file);
     assert.strictEqual(doc.theme, 'dark', def.id);
     const map = def.mapPath.reduce((n, k) => n[k], doc);
@@ -84,7 +89,7 @@ async function run() {
     assert.strictEqual(forced.code, 0, forced.out);
     const after = def.mapPath.reduce((n, k) => n[k], readJson(file));
     assert.ok(
-      !JSON.stringify(after.piyapi).includes('PIYAPI_MCP_PROFILE'),
+      /"PIYAPI_MCP_PROFILE":"full"/.test(JSON.stringify(after.piyapi)),
       `${def.id}: --profile full ignored`
     );
   }
@@ -274,6 +279,7 @@ async function run() {
     });
     assert.strictEqual(yes.code, 0, yes.out);
     assert.strictEqual(asked, 1, 'asked once for four apps');
+    assert.strictEqual(yes.out.split(RECALL_RULE).length, 2, 'the recall line, once for four apps');
     assert.ok(
       files.every((f) => fs.existsSync(f)),
       'not every file was written'
@@ -297,7 +303,8 @@ async function run() {
       'full',
     ]);
     assert.strictEqual(forced.code, 0, forced.out);
-    assert.ok(!('PIYAPI_MCP_PROFILE' in readJson(cursor).mcpServers.piyapi.env));
+    // Named, since a server without the variable offers the core tools (2.6.0).
+    assert.strictEqual(readJson(cursor).mcpServers.piyapi.env.PIYAPI_MCP_PROFILE, 'full');
     assert.strictEqual(
       (fs.readFileSync(codex, 'utf8').match(/\[mcp_servers\.piyapi\]/g) || []).length,
       1
@@ -464,7 +471,7 @@ async function run() {
         .includes(`HOOKS_VERSION = '${require('../package.json').version}'`)
     );
     assert.ok(fs.readdirSync(codexDir).some((f) => f.startsWith('hooks.json.piyapi-backup-')));
-    assert.match(r.out, /trust the four PiyAPI hooks/);
+    assert.match(r.out, /trust the five PiyAPI hooks/);
     const cursorHooks = readJson(path.join(home, '.cursor', 'hooks.json'));
     assert.strictEqual(cursorHooks.version, 1);
     assert.deepStrictEqual(Object.keys(cursorHooks.hooks).sort(), [
@@ -789,6 +796,51 @@ async function run() {
       assert.strictEqual(r.calls.length, 0, 'claude was run');
       assert.match(r.out, /configured by hand.*claude-code/);
     }
+  }
+  console.log('  [PASS]');
+
+  console.log('Test 14: --recall puts the recall line in the server instructions, only when asked');
+  {
+    const home = tmpHome();
+    const plain = await install(home, ['cursor']);
+    const file = path.join(home, '.cursor', 'mcp.json');
+    assert.ok(!('PIYAPI_MCP_RECALL' in readJson(file).mcpServers.piyapi.env));
+    assert.ok(plain.out.includes(RECALL_RULE));
+    const on = await install(home, ['cursor', '--recall', '--force']);
+    assert.strictEqual(on.code, 0, on.out);
+    assert.strictEqual(readJson(file).mcpServers.piyapi.env.PIYAPI_MCP_RECALL, 'on');
+    assert.ok(!on.out.includes(RECALL_RULE), 'nothing left for the user to paste');
+    // A hosted server takes no setting from this file, so the line is still the user's to add.
+    const url = 'https://mcp.piyapi.cloud/mcp';
+    const hosted = await install(home, ['cursor', '--recall', '--force', '--remote', url]);
+    assert.ok(hosted.out.includes(RECALL_RULE), hosted.out);
+
+    const instructions = (env) => {
+      const init = {
+        protocolVersion: '2025-06-18',
+        capabilities: {},
+        clientInfo: { name: 't', version: '1' },
+      };
+      const child = spawnSync('node', [path.resolve(__dirname, '../dist/index.js')], {
+        env: { PATH: process.env.PATH, HOME: home, PIYAPI_API_KEY: KEY, ...env },
+        input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: init }) + '\n',
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      return JSON.parse(child.stdout.split('\n')[0]).result.instructions;
+    };
+    const neutral = instructions({});
+    assert.ok(neutral.startsWith('PiyAPI memory tools:'), neutral);
+    assert.ok(!neutral.includes(RECALL_RULE));
+    assert.strictEqual(instructions({ PIYAPI_MCP_RECALL: ' On ' }), `${RECALL_RULE}\n\n${neutral}`);
+    assert.strictEqual(instructions({ PIYAPI_MCP_RECALL: 'off' }), neutral);
+    assert.strictEqual(
+      instructions({ PIYAPI_MCP_RECALL: 'on', PIYAPI_MCP_TOOLS: 'store_memory' }).includes(
+        RECALL_RULE
+      ),
+      false,
+      'no line for a tool this server does not offer'
+    );
   }
   console.log('  [PASS]');
 

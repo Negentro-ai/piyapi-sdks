@@ -5,6 +5,7 @@
  * Also checks the reason list matches the TypeScript SDK's (packages/sdk/src/degraded.ts).
  * fetch is stubbed: no network. Loads the built ../dist, so run `npm run build` (tsc) first.
  */
+require('./lib/echo-request-id.cjs'); // the stand-in API returns each request's id, as PiyAPI does
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');

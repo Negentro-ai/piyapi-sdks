@@ -7,6 +7,7 @@
  * Needs a build first (npm run build). Run: node scripts/test-file-tools.cjs
  */
 
+require('./lib/echo-request-id.cjs'); // the stand-in API returns each request's id, as PiyAPI does
 const assert = require('assert');
 const http = require('http');
 

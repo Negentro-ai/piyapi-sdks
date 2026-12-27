@@ -38,7 +38,7 @@ const REMOTE_EXAMPLE = 'https://mcp.piyapi.cloud/mcp';
 
 const MEMORY_SKILL = (name) => `---
 name: ${name}
-description: Use PiyAPI long-term memory. Recall before answering about the user, their projects, past decisions or preferences; save lasting facts, preferences and decisions the user states; update or delete memories when they change or the user asks to forget.
+description: Use PiyAPI long-term memory. Recall before answering about the user, their projects, past decisions or preferences, and before carrying out a request for them; save lasting facts, preferences and decisions the user states; update or delete memories when they change or the user asks to forget.
 ---
 
 <!-- ${GENERATED_NOTE} -->
@@ -72,8 +72,9 @@ function hostedProtocolBody() {
     body.slice(0, remember) +
     `## Save what the user asks you to remember
 
-- When the user asks you to remember something, save it with \`store_memory\`: one fact per memory, in the user's
-  words. For a fact about a project, pass \`project\` (for example the repository name).
+- When the user asks you to remember something, save it with \`store_memory\`, in the user's words: what they say together
+  in one memory, with every name, date, number and reason. What is left out is lost. For a fact about a project, pass
+  \`project\` (for example the repository name).
 - If a saved fact changed, correct it with \`update_memory\` when the user says so. If the user asks you to forget
   something, find it with \`search_memories\` and remove it with \`delete_memory\`.
 - Never save secrets (passwords, API keys, tokens, card or account numbers), or private details about other people.
@@ -84,7 +85,7 @@ function hostedProtocolBody() {
 
 const HOSTED_MEMORY_SKILL = (name) => `---
 name: ${name}
-description: Use PiyAPI long-term memory. Recall saved memories before answering about the user, their projects, past decisions or preferences; save, update or delete memories when the user asks.
+description: Use PiyAPI long-term memory. Recall saved memories before answering about the user, their projects, past decisions or preferences, and before carrying out a request for them; save, update or delete memories when the user asks.
 ---
 
 <!-- ${GENERATED_NOTE} -->
@@ -184,7 +185,7 @@ const CLAUDE_USER_CONFIG = {
     type: 'boolean',
     title: 'Recall on every prompt',
     description:
-      'Search memory for each prompt and add the top matches. Adds up to 3 seconds and a few hundred tokens per prompt.',
+      'Ask memory for each prompt and add the notes the session has not seen. Adds up to 3 seconds and 2,400 tokens per prompt.',
     default: false,
     required: false,
   },
@@ -209,8 +210,10 @@ function claudeHooks() {
     hooks: {
       SessionStart: [{ hooks: [hookCmd(run, 'session-start', { timeout: 10 })] }],
       UserPromptSubmit: [{ hooks: [hookCmd(run, 'prompt', { timeout: 5 })] }],
-      Stop: [{ hooks: [hookCmd(run, 'capture', { async: true, timeout: 60 })] }],
-      PreCompact: [{ hooks: [hookCmd(run, 'capture --flush', { async: true, timeout: 60 })] }],
+      // Synchronous: the script hands the send to a detached process and returns at once. `claude -p` ends async hooks
+      // when it exits and sends no SessionEnd (Claude Code 2.1.197, 22 Dec 2026), so an async Stop saved nothing there.
+      Stop: [{ hooks: [hookCmd(run, 'capture --detach', { timeout: 10 })] }],
+      PreCompact: [{ hooks: [hookCmd(run, 'capture --flush --detach', { timeout: 10 })] }],
       // Plugin SessionEnd hooks get 1.5 s whatever the timeout: the script hands the send to a detached process.
       SessionEnd: [{ hooks: [hookCmd(run, 'capture-final', { timeout: 5 })] }],
     },

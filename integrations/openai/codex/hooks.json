@@ -3,7 +3,7 @@
   "hooks": {
     "SessionStart": [
       {
-        "matcher": "startup|resume|clear|compact",
+        "matcher": "startup|resume|clear|compact|fork",
         "hooks": [
           {
             "type": "command",
@@ -31,8 +31,18 @@
           {
             "type": "command",
             "command": "node ~/.codex/piyapi/piyapi-hook.cjs response --app codex",
-            "timeout": 30,
-            "async": true
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ~/.codex/piyapi/piyapi-hook.cjs interrupt --app codex",
+            "timeout": 3
           }
         ]
       }
