@@ -361,11 +361,12 @@ async function run() {
       assert.match(r.out, /dev\.env is tracked by git/);
       fs.unlinkSync(file);
     }
-    // git refuses to answer (another owner's folder, as in containers): that is not "no repository".
+    // git refuses to answer (another owner's folder, as in containers): that is not "no repository". Without the
+    // system's git settings: GitHub's runners trust every folder there (safe.directory = *), so git would answer.
     r = await cli(['login'], {
       home,
       cwd: repo,
-      extra: { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' },
+      extra: { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1', GIT_CONFIG_NOSYSTEM: '1' },
     });
     assert.strictEqual(r.code, 2, r.out);
     assert.match(r.out, /git could not say/);

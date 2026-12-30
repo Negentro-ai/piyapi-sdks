@@ -44,6 +44,8 @@ Every published version of the PiyAPI client libraries, newest first. Dates are 
 - **Fixed:**
   - Hooks: when the first save of a very long conversation was interrupted, its old turns could be filed under another
     project. They no longer are.
+  - On Node 18 the server over HTTP refused every request ("crypto is not defined"), since a library it uses needs a
+    newer Node. Over stdio, the usual way, nothing was wrong.
   - An empty answer is `answered: false` with `reason: "empty_answer"`.
   - A refused API key comes with a hint: use the whole key, check that it was not deleted, and where keys are listed.
 

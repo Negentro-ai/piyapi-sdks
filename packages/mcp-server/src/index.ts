@@ -17,6 +17,8 @@
  * Auth: PIYAPI_API_KEY environment variable
  */
 
+import './node18.js';
+
 import { homedir } from 'node:os';
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
