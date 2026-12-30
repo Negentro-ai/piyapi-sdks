@@ -2,7 +2,7 @@
  * Skills as memory (/api/v1/skills): SKILL.md procedures proposed from a finished agent session, reviewed by the
  * account owner, and served (MCP prompts and resources, export) only once approved. Never part of search or /ask.
  *
- * Importing the SDK adds these methods to PiyAPIClient: proposeSkills, listSkills, getSkill, updateSkill, reviseSkill,
+ * Importing the SDK adds these methods to PiyAPIClient: proposeSkills, listSkillSessions, getSkillSession, listSkills, getSkill, updateSkill, reviseSkill,
  * approveSkill, rejectSkill, archiveSkill, deleteSkill and exportSkills. Tests, tasks, suggestions and outcomes are in
  * skillWork.ts.
  *
@@ -32,6 +32,12 @@ export interface SkillInput {
   description?: string;
 }
 
+/** What can go wrong while following a skill, and what to do then. */
+export interface SkillFailure {
+  sign: string;
+  remedy: string;
+}
+
 export interface Skill {
   /** This revision. */
   id: string;
@@ -51,6 +57,10 @@ export interface Skill {
   asked_as: string[];
   inputs: SkillInput[];
   steps: string[];
+  /** What must not be done. Servers before 30 December 2026 leave it out. */
+  never_do?: string[];
+  /** What goes wrong and its remedy. Servers before 30 December 2026 leave it out. */
+  failures?: SkillFailure[];
   example: string;
   notes: string;
   /** File patterns it is about ("packages/sdk/**"); checked before it is suggested. */
@@ -62,11 +72,21 @@ export interface Skill {
   suggest: boolean;
   /** Approved, but only tried on this share of the suggestions, beside the version in use. */
   trial_percent?: number | null;
+  /** Of a hundred tasks, how many go without it by chance, to see what it changes (setSkillHoldBack). */
+  hold_back_percent?: number | null;
   /** SHA-256 of skill_md. */
   digest: string;
-  /** For the reviewer: "outcome_unverified", "possible_prompt_injection", "possible_health_data", "one_step". */
+  /**
+   * For the reviewer: "outcome_unverified", "possible_prompt_injection", "possible_health_data", "one_step", "long_text";
+   * "one_time_values:4471, Oslo" for values of the one case it was learned from; "deletes:2,4", "sends_out:3",
+   * "skips_check:1" and "moves_money:2" for the steps that do so, or the words in a file's text ("deletes:rm -rf");
+   * "files_missing:references/api.md" for files such a text names; "source_deleted" on an approved one whose session was
+   * deleted, until its owner decided about it.
+   */
   flags: string[];
   source: {
+    /** Drafted from a session, written by hand, or a file that was brought in. Older servers leave it out. */
+    kind?: 'session' | 'written' | 'file';
     session_id: string | null;
     proposal_id: string | null;
     memory_ids: string[];
@@ -84,7 +104,11 @@ export interface ProposeSkillsInput {
   namespace?: string;
   /** The session as the PiyAPI hooks stored it (the agent's own session id works). */
   session_id?: string;
-  /** Or the session itself. Give exactly one of session_id and transcript. */
+  /** Only these pieces of work in the session: ids from getSkillSession. */
+  pieces?: string[];
+  /** Words about the work: the piece they fit best is read, in session_id or in the newest sessions. */
+  about?: string;
+  /** Or the session itself. Give session_id, about, or transcript. */
   transcript?: string | Array<{ role: 'user' | 'assistant' | 'system' | 'tool'; content: string }>;
   /** With session_id: propose again when the session is not what the last proposal was read from. */
   refresh?: boolean;
@@ -98,14 +122,47 @@ export interface ProposeSkillsResult {
   idempotent: boolean;
   /** On a repeat for a session: true when the session went on or was corrected since (see `refresh`). */
   source_changed?: boolean;
+  /** A draft with a parent_id is a change of the skill in use, as its next revision. */
   skills: Skill[];
+  /** Why there are none: no_proof, nothing_reusable, already_covered, turned_down or in_review, and that in a sentence. */
+  no_skill?: { reason: string; message: string };
   transcript?: {
     windows: number;
     chars: number;
     truncated: boolean;
     skipped_encrypted: number;
     skipped_phi: number;
+    /** The pieces of work that were read, when it was not the whole session. */
+    pieces?: SkillSessionPiece[];
+    pieces_total?: number;
   };
+}
+
+/** A piece of work in a stored session. */
+export interface SkillSessionPiece {
+  /** The same as long as its words are. */
+  id: string;
+  number: number;
+  /** What was asked, in its own first words. */
+  title: string;
+  /** What shows that it ended. */
+  ended: 'commit' | 'check' | 'confirmed' | 'none';
+  /** The line that shows it. */
+  ending: string;
+  chars: number;
+  /** Proposals made from it before. */
+  proposals?: number;
+}
+
+/** A stored agent session that skills can be drafted from. */
+export interface SkillSession {
+  session_id: string;
+  namespace: string;
+  title: string | null;
+  started_at: string;
+  last_at: string;
+  windows: number;
+  proposals: number;
 }
 
 export interface ListSkillsOptions extends CallOptions {
@@ -147,6 +204,31 @@ export interface SkillEdit {
   example?: string;
   notes?: string;
   applies_to?: string[];
+  /** At most 8, each at most 400 characters. */
+  never_do?: string[];
+  /** At most 8. */
+  failures?: SkillFailure[];
+  /** The text of a file that was brought in, at most 40,000 characters. */
+  body?: string;
+}
+
+/** A skill that somebody wrote: a SKILL.md that is there already, or its fields. */
+export type CreateSkillInput = { namespace?: string } & (
+  | {
+      /** The file. Its text is kept word for word, at most 40,000 letters. */
+      skill_md: string;
+      /** For a file that names none, such as its folder. */
+      name?: string;
+    }
+  | (Omit<SkillEdit, 'name' | 'description'> & { name: string; description: string })
+);
+
+/** The draft, or the skill that has this text already. */
+export interface CreatedSkill extends Skill {
+  /** False when this text was there already. */
+  created: boolean;
+  /** What of the file is not kept, in words. */
+  left_out: string[];
 }
 
 export interface SkillRequestOptions extends CallOptions {
@@ -221,6 +303,26 @@ declare module './client' {
   interface PiyAPIClient {
     /** Propose skills from a finished session (POST /api/v1/skills/propose); idempotent per session. */
     proposeSkills(input: ProposeSkillsInput, options?: CallOptions): Promise<ProposeSkillsResult>;
+    /**
+     * Store a skill that somebody wrote as a draft for its owner: `{ skill_md }` for a file, or its fields. The same text
+     * twice is one skill. When a skill of that name is in use, the draft is its next version.
+     */
+    createSkill(input: CreateSkillInput, options?: CallOptions): Promise<CreatedSkill>;
+    /** The agent sessions stored last, newest first: what a skill can be drafted from. */
+    listSkillSessions(
+      options?: CallOptions & { namespace?: string; limit?: number }
+    ): Promise<{ sessions: SkillSession[]; count: number }>;
+    /** The pieces of work in one session, oldest first. */
+    getSkillSession(
+      sessionId: string,
+      options?: CallOptions & { namespace?: string }
+    ): Promise<{
+      session_id: string;
+      namespace: string;
+      pieces: SkillSessionPiece[];
+      skipped_encrypted: number;
+      skipped_phi: number;
+    }>;
     /** The caller's skills, newest first. */
     listSkills(options?: ListSkillsOptions): Promise<SkillPage>;
     /** One skill, with its SKILL.md, how it stands against its tests and how its uses went. */
@@ -271,6 +373,21 @@ export const versionOf = (o: SkillWriteOptions = {}) =>
 export const skillPath = (id: string, rest = '') =>
   `/api/v1/skills/${encodeURIComponent(id)}${rest}`;
 
+PiyAPIClient.prototype.createSkill = function (
+  this: PiyAPIClient,
+  input: CreateSkillInput,
+  options?: CallOptions
+) {
+  return httpOf(this).request<CreatedSkill>({
+    method: 'POST',
+    path: '/api/v1/skills',
+    body: input,
+    // The same text twice is one skill, so a resend is harmless.
+    replaySafe: true,
+    ...pass(options),
+  });
+};
+
 PiyAPIClient.prototype.proposeSkills = function (
   this: PiyAPIClient,
   input: ProposeSkillsInput,
@@ -282,6 +399,33 @@ PiyAPIClient.prototype.proposeSkills = function (
     path: '/api/v1/skills/propose',
     body: input,
     replaySafe: true,
+    // A model reads the session.
+    timeout: 120_000,
+    ...pass(options),
+  });
+};
+
+PiyAPIClient.prototype.listSkillSessions = function (
+  this: PiyAPIClient,
+  { namespace, limit, ...options }: CallOptions & { namespace?: string; limit?: number } = {}
+) {
+  return httpOf(this).request({
+    method: 'GET',
+    path: '/api/v1/skills/sessions',
+    params: { namespace, limit },
+    ...pass(options),
+  });
+};
+
+PiyAPIClient.prototype.getSkillSession = function (
+  this: PiyAPIClient,
+  sessionId: string,
+  { namespace, ...options }: CallOptions & { namespace?: string } = {}
+) {
+  return httpOf(this).request({
+    method: 'GET',
+    path: `/api/v1/skills/sessions/${encodeURIComponent(sessionId)}`,
+    params: { namespace },
     ...pass(options),
   });
 };

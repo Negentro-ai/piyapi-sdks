@@ -1,7 +1,7 @@
 /**
  * Showing an agent the skills its user approved, before it is asked anything.
  *
- * Nobody has to switch this on: read_skill and report_skill appear among the tools once there is a skill whose owner lets
+ * Nobody has to switch this on: read_skill, report_skill and draft_skill appear among the tools once there is a skill whose owner lets
  * agents be told about it, and the names and descriptions stand in read_skill itself. Without one, the tool list is what
  * it was. Behind an opt-in and a lookup tool, two small models opened the right skill in 0 of 52 tasks; with the list in
  * view and the advice to compare it first, in 121 of 162 (30 Dec 2026).
@@ -146,7 +146,12 @@ export function withOffer<T extends Tool>(tools: T[], offer: SkillOffer, alwaysL
     },
     ...(alwaysLoad ? { _meta: { 'anthropic/alwaysLoad': true } } : {}),
   };
-  const wanted = new Set(['read_skill', 'report_skill', ...(left ? ['suggest_skill'] : [])]);
+  const wanted = new Set([
+    'read_skill',
+    'report_skill',
+    'draft_skill',
+    ...(left ? ['suggest_skill'] : []),
+  ]);
   const have = new Set(tools.map((t) => t.name));
   return [
     ...tools.map((t) => (t.name === 'read_skill' ? reader : t)),

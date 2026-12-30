@@ -1,13 +1,13 @@
 /**
  * PiyAPI MCP Server — working with approved skills (GOV-173, docs/API_REFERENCE_MANUAL.md "Skills"): find one that fits,
- * read it, hand a task on to another agent, say how it went.
+ * read it, hand a task on to another agent, say how it went, draft one from finished work.
  *
  * Opt-in: PIYAPI_MCP_PROFILE=core,skills (or the names in PIYAPI_MCP_TOOLS), so that clients without skills do not pay for
- * the definitions. read_skill and report_skill join by themselves once the user has a skill that agents may be told about
+ * the definitions. read_skill, report_skill and draft_skill join by themselves once the user has a skill that agents may be told about
  * (skill-offer.ts). Approved skills are also prompts, which the user picks. A suggestion never holds instructions, and
  * only skills whose owner allows it are suggested or listed.
  */
-import { apiRequest } from './api-client.js';
+import { apiRequest, PiyAPIError } from './api-client.js';
 import { skillMessage, type SkillText } from './skills-prompts.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -21,6 +21,8 @@ const annotations = (title: string, readOnly: boolean) => ({
   openWorldHint: false,
 });
 const text = (description: string) => ({ type: 'string', description });
+/** By this the editor hook knows for which task the skill was opened, and tells how its checks ended (piyapi-hook.cjs usesIn). */
+const useMark = (use: { id: string }): string => ` (skill use ${use.id})`;
 /** The API refuses a longer request; what it is about stands at its beginning. */
 const REQUEST_MAX = 4000;
 const texts = (description: string) => ({ type: 'array', items: { type: 'string' }, description });
@@ -107,6 +109,24 @@ export const SKILL_TOOLS = [
     },
     annotations: annotations('Say how a skill worked', false),
   },
+  {
+    name: 'draft_skill',
+    description:
+      'Only when the user asks for a skill from work that is done ("make a skill from what we just did"): drafts one from a stored session. What this very reply did is not stored yet. The draft waits for the user, who approves it in the PiyAPI dashboard; until then nobody can use it. It costs one call with their model key. With skill_md it stores a SKILL.md the user already has, word for word, and costs nothing.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        about: text('What the work was, in words that were said in it'),
+        session_id: text('Only this session'),
+        piece: text('Instead of about: the id of a piece of work, from an earlier answer'),
+        skill_md: text('Instead of all these: the whole SKILL.md the user asks to bring in'),
+        namespace: text(
+          "Where the session is stored, or the skill is to be (default: this repository's)"
+        ),
+      },
+    },
+    annotations: annotations('Draft a skill from finished work', false),
+  },
 ];
 
 export const SKILL_TOOL_NAMES = new Set(SKILL_TOOLS.map((tool) => tool.name));
@@ -177,6 +197,94 @@ async function skillTask(args: Record<string, unknown>): Promise<unknown> {
   }
 }
 
+interface Proposed {
+  skills?: Array<{
+    id: string;
+    name: string;
+    description: string;
+    revision?: number;
+    flags?: string[];
+  }>;
+  no_skill?: { message?: string };
+  transcript?: { pieces?: Array<{ title?: string; ending?: string }> };
+}
+
+/** What the agent says about a draft it had made. */
+const NEXT =
+  'Tell the user what was drafted, and that it is used by nobody until they approve it in the PiyAPI dashboard.';
+
+async function bringSkill(skillMd: string, namespace: string | undefined): Promise<unknown> {
+  // Sent again it finds the skill the first time made.
+  const s = (await apiRequest(
+    'POST',
+    '/skills',
+    defined({ namespace, skill_md: skillMd }),
+    resend
+  )) as {
+    id: string;
+    name: string;
+    status: string;
+    revision?: number;
+    flags?: string[];
+    created?: boolean;
+    left_out?: string[];
+  };
+  return defined({
+    id: s.id,
+    name: s.name,
+    status: s.status,
+    already_there: s.created === false || undefined,
+    changes_revision: s.created && s.revision && s.revision > 1 ? s.revision - 1 : undefined,
+    warnings: s.flags?.length ? s.flags : undefined,
+    left_out: s.left_out?.length ? s.left_out : undefined,
+    next: s.status === 'proposed' ? NEXT : undefined,
+  });
+}
+
+async function draftSkill(
+  args: Record<string, unknown>,
+  skillsFrom: () => string[]
+): Promise<unknown> {
+  const namespace = str(args.namespace) ?? skillsFrom()[0];
+  if (typeof args.skill_md === 'string' && args.skill_md.trim()) {
+    return bringSkill(args.skill_md, namespace);
+  }
+  const about = str(args.about)?.slice(0, 1000);
+  const session = str(args.session_id);
+  const piece = str(args.piece);
+  if (piece ? !session : !about) {
+    throw new Error('Say in about what the work was, or give session_id and piece, or skill_md');
+  }
+  const answer = (await apiRequest(
+    'POST',
+    '/skills/propose',
+    defined({
+      namespace,
+      session_id: session,
+      ...(piece ? { pieces: [piece] } : { about }),
+    }),
+    resend
+  )) as Proposed;
+  const from = (answer.transcript?.pieces ?? []).map((p) => p.title);
+  const drafts = (answer.skills ?? []).map(({ id, name, description, revision, flags }) =>
+    defined({
+      id,
+      name,
+      description,
+      // A change of a skill in use is its next revision.
+      changes_revision: revision && revision > 1 ? revision - 1 : undefined,
+      warnings: flags?.length ? flags : undefined,
+    })
+  );
+  return drafts.length
+    ? {
+        drafts,
+        from,
+        next: NEXT,
+      }
+    : { drafts, from, reason: answer.no_skill?.message ?? 'The work holds no skill.' };
+}
+
 /**
  * Run a skill tool; its answer as text.
  * @param name One of SKILL_TOOL_NAMES
@@ -210,22 +318,35 @@ export async function callSkillTool(
     // `id` is what the first version of this tool called it, and what suggest_skill's answer has.
     const which = skillArg(args.skill ?? args.id);
     const namespaces = skillsFrom();
-    const skill = (await apiRequest(
-      'POST',
-      '/skills/open',
-      defined({
-        skill: which,
-        namespaces: namespaces.length ? namespaces : undefined,
-        task: str(args.task)?.slice(0, REQUEST_MAX),
-      }),
-      resend
-    )) as SkillText;
+    let skill: SkillText & { use?: { id: string } };
+    try {
+      skill = (await apiRequest(
+        'POST',
+        '/skills/open',
+        defined({
+          skill: which,
+          namespaces: namespaces.length ? namespaces : undefined,
+          task: str(args.task)?.slice(0, REQUEST_MAX),
+        }),
+        resend
+      )) as typeof skill;
+    } catch (err) {
+      const use = (err as PiyAPIError).details as { use?: { id: string } } | undefined;
+      if (!(err instanceof PiyAPIError) || err.code !== 'SKILL_HELD_BACK' || !use?.use) {
+        throw err;
+      }
+      // Nothing went wrong: chance decided that this task goes without it.
+      return `${err.message}${useMark(use.use)}`;
+    }
     const inputs = args.inputs && typeof args.inputs === 'object' ? args.inputs : {};
     // Beside the text, not in it: what stands in the text is what the owner approved.
-    return `${skillMessage(skill, { task: args.task, ...inputs })}\n\nOnce you know how it went, say so with report_skill (id ${skill.id}).`;
+    return `${skillMessage(skill, { task: args.task, ...inputs })}\n\nOnce you know how it went, say so with report_skill (id ${skill.id}).${skill.use ? useMark(skill.use) : ''}`;
   }
   if (name === 'skill_task') {
     return JSON.stringify(await skillTask(args));
+  }
+  if (name === 'draft_skill') {
+    return JSON.stringify(await draftSkill(args, skillsFrom));
   }
   if (name === 'report_skill') {
     const body = defined({

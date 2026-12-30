@@ -2,6 +2,32 @@
 
 Every published version of the PiyAPI client libraries, newest first. Dates are publication dates on npm or PyPI.
 
+## 30 December 2026: skills from one finished piece of work, and from the files you have
+
+| Package | Version |
+| --- | --- |
+| `@piyapi/mcp-server` | 2.8.0 |
+| `@piyapi/sdk` | 1.6.0 |
+
+- **When you upgrade:** the session hooks for Claude Code, Codex and Cursor changed: run `install <app>` again. Until then
+  they work as before.
+- **New in `@piyapi/mcp-server`:**
+  - "Make a skill from what we just did" makes the agent call `draft_skill`. It drafts from the piece of work you mean, not
+    from the whole session. "Bring this SKILL.md into PiyAPI" keeps the file word for word and calls no model. Either way
+    the draft waits in the dashboard, and no agent can use it until you approve it there.
+  - `draft_skill` joins the tools together with `read_skill` and `report_skill`, so only when there is a skill you let
+    agents be told about. `PIYAPI_MCP_PROFILE=core,skills` now has five skill tools.
+  - `read_skill` names a value in a skill that a memory you corrected no longer says.
+  - When you let a share of the tasks go without a skill, to see what it changes, `read_skill` tells the agent to go on
+    without it for those tasks.
+  - Hooks: whether a test, build or deploy passed is read from its own words, also behind a pipe. What the output does not
+    show is reported as unknown, not as a pass.
+  - Hooks: with `capture_checks` on, one line for each check is kept, and skills are drafted from it. It is off unless you
+    switch it on.
+- **New in `@piyapi/sdk`:** `listSkillSessions` and `getSkillSession` (the pieces of a session), `proposeSkills({ about })`,
+  `createSkill`, `trySkill`, `setSkillHoldBack` and `getSkillsEffect`.
+- These calls need the server version of 30 December, evening, which https://api.piyapi.cloud runs.
+
 ## 30 December 2026: your model can search again, webhooks in one call, and skills from code
 
 | Package | Version |

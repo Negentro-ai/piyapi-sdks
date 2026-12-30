@@ -45,7 +45,7 @@ const crypto = require('crypto');
 const { StringDecoder } = require('string_decoder');
 const { execFileSync, spawn } = require('child_process');
 
-const HOOKS_VERSION = '2.7.0';
+const HOOKS_VERSION = '2.8.0';
 /** When this process started: SessionStart keeps its requests within the host's hook timeout from here. */
 const HOOK_STARTED = Date.now();
 const DEFAULT_BASE_URL = 'https://api.piyapi.cloud';
@@ -75,6 +75,10 @@ const MAX_UNSENT_BYTES = 512 * 1024 * 1024;
 const DEFAULTS = {
   capture: true,
   capture_tools: false,
+  // One line for each check a session ran (tests, a build, a commit): the command without its paths and values, whether it
+  // passed, failed or does not show it, and the line that says so. It is the proof a drafted skill is judged by. Off: what a command
+  // prints can hold anything. capture_tools keeps more than this, so it counts first.
+  capture_checks: false,
   capture_batch: 4,
   session_context: true,
   // At a new session's start, where the previous session in this repository ended (its last request and the start of
@@ -210,6 +214,16 @@ function clip(text, max) {
   return `${text.slice(0, cut)}… [${text.length - cut} more characters]`;
 }
 
+/** Cut in the middle: a command's output says at its end how it went, and at its beginning what it is. */
+function clipMiddle(text, max) {
+  if (text.length <= max) {
+    return text;
+  }
+  const head = safeCut(text, Math.floor(max * 0.4));
+  const tail = safeCut(text, text.length - Math.ceil(max * 0.6));
+  return `${text.slice(0, head)}… [${tail - head} more characters] …${text.slice(tail)}`;
+}
+
 // ── Settings, key, URL ───────────────────────────────────────────────────────────────────────────
 
 /** The app this process runs for (main sets it): Claude Code plugin options are read only for claude-code. */
@@ -221,6 +235,7 @@ let RUN_CWD = '';
 const SENDING_SWITCHES = new Set([
   'capture',
   'capture_tools',
+  'capture_checks',
   'session_context',
   'prompt_recall',
   'prompt_recall_with_other_hooks',
@@ -543,6 +558,325 @@ function readText(file) {
 
 /** A shell command that makes a commit. Its words are read here only and never sent. */
 const COMMITS = /\bgit\b[^\n;&|]*\scommit\b/;
+/**
+ * A shell command that checks or lands work, from its first word: tests, linters, type checks, builds, commits, deploys.
+ */
+const CHECKS = new RegExp(
+  `^(?:[^\\s/]*/(?:\\S*/)?)?(?:${[
+    '(?:npm|pnpm|yarn|bun)(?: run)? (?:[\\w-]+:)?(?:test|tests|lint|build|check|typecheck|type-check|e2e|deploy|verify)(?:[:-][\\w:-]*)?',
+    '(?:npx |bunx |pnpm exec |yarn )?(?:jest|vitest|mocha|playwright test|cypress run|tsc|eslint|biome check|prettier (?:--check|-c))',
+    '(?:python3? -m |uv run |poetry run )?(?:pytest|unittest|mypy|ruff check|tox)',
+    'go (?:test|build|vet)',
+    'cargo (?:test|build|check|clippy)',
+    '(?:make|just) (?:test|tests|check|lint|build|deploy)',
+    '(?:\\./)?(?:mvn|mvnw|gradle|gradlew)(?: -\\S+)* (?:test|check|verify|build|package)',
+    'dotnet (?:test|build)',
+    '(?:bundle exec )?(?:rspec|rubocop|rake test)',
+    'swift (?:test|build)',
+    'xcodebuild',
+    'docker(?: compose)? build',
+    'terraform (?:validate|plan|apply)',
+    'kubectl (?:apply|rollout)',
+    'git (?:commit|push|merge)',
+  ].join('|')})(?=\\s|$)`
+);
+/** Letters of a check's command and of the line that says how it ended. */
+const CHECK_COMMAND_CHARS = 100;
+const CHECK_LINE_CHARS = 200;
+/** Letters of one line of its output that are read. */
+const CHECK_OUTPUT_LINE = 1000;
+
+/** Most checks of one command that are kept. */
+const CHECKS_KEPT = 4;
+
+/**
+ * The checks a shell command runs, each by name with the number of its runs, and what the command's exit code says about
+ * them: `good` when a code of 0 means that all of them passed, `bad` when another one means that one of them failed. With
+ * a pipe or something else after them the code is that command's. Null when it runs none.
+ */
+function checksIn(command) {
+  // The words of a commit message are no commands, and may hold any of the signs a command is split at.
+  const bare = String(command)
+    .replace(/<<-?\s*(['"]?)(\w+)\1[\s\S]*?\n\s*\2(?=\s|$)/g, ' ')
+    .replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, ' ')
+    .replace(/\$\((?:[^()]|\([^()]*\))*\)/g, ' ');
+  const parts = bare.split(/(&&|\|\||[;|\n]|(?<![>&\d])&(?![>&]))/);
+  const runs = new Map();
+  let first = -1;
+  let last = -1;
+  let total = 0;
+  for (let i = 0; i < parts.length; i += 2) {
+    const words = parts[i]
+      .trim()
+      .replace(
+        /^(?:(?:[A-Za-z_]\w*=\S*|sudo|time|nohup|command|nice(?: -n ?\d+| -\d+)?|timeout \S+) +)+/,
+        ''
+      )
+      .replace(/^\(+ *|\)+$/g, '')
+      .replace(/^git(?: -[Cc] ?\S+)+/, 'git')
+      .replace(/\s+/g, ' ');
+    const found = CHECKS.exec(words);
+    if (found) {
+      const name = found[0].split('/').at(-1).slice(0, CHECK_COMMAND_CHARS);
+      runs.set(name, (runs.get(name) || 0) + 1);
+      first = first < 0 ? i : first;
+      last = i;
+      total++;
+    }
+  }
+  if (first < 0) {
+    return null;
+  }
+  const chained = parts.slice(first + 1).every((p, k) => k % 2 === 1 || p === '&&');
+  const alone = !parts.slice(last + 1).some((p, k) => p.trim() && (k % 2 === 1 || p === '|'));
+  const between = parts.slice(first, last + 1).filter((p, k) => k % 2 === 0 && p.trim()).length;
+  return {
+    runs,
+    good: chained && parts[first - 1] !== '||',
+    bad: chained && alone && between === total,
+  };
+}
+
+/**
+ * What a check prints when it failed and when it passed, from its own summary. A command often prints more than its
+ * check, such as an old log, so a tool with words of its own is judged by them alone.
+ */
+const JEST_FAILED = [
+  '^[^\\S\\n]*(?:Tests|Test Suites|Test Files|Snapshots):?[^\\S\\n]+(?:\\d+ \\w+ ?[,|] ?)*[1-9]\\d* failed\\b',
+  '^[^\\S\\n]*FAIL[^\\S\\n]+\\S*[./]\\S',
+  '^[^\\S\\n]*\\u2715 \\S',
+];
+/** The line about single tests is no proof when the one about their files was cut away: a file may not have loaded. */
+const JEST_PASSED = [
+  '^[^\\S\\n]*(?:Test Suites:|Test Files) +(?:\\d+ (?:skipped|todo)(?:,| \\|) )*\\d+ passed\\b',
+];
+const PYTEST_FAILED = [
+  '^=+ .*\\b[1-9]\\d* (?:failed|errors?)\\b.*=+$',
+  '^[1-9]\\d* (?:failed|errors?)\\b.* in \\d',
+  '^(?:FAILED|ERROR) \\S+::',
+];
+const PYTEST_PASSED = ['^=+ .*\\b\\d+ passed\\b.*=+$', '^\\d+ passed(?:, \\d+ \\w+)* in \\d'];
+const TSC_FAILED = ['\\berror TS\\d+: '];
+const ESLINT_FAILED = ['\\u2716 \\d+ problems? \\([1-9]\\d* errors?'];
+const PRETTIER_FAILED = ['^\\[warn\\] Code style issues', '^\\[error\\] '];
+const PRETTIER_PASSED = ['^All matched files use Prettier code style!'];
+const GIT_FAILED = [
+  '^[^\\S\\n]*! \\[(?:remote )?rejected\\]',
+  '^(?:CONFLICT|fatal:|error: |Automatic merge failed|husky - .* failed)',
+];
+const GIT_PASSED = ['^\\[[\\w./-]+ (?:\\(root-commit\\) )?[0-9a-f]{7,40}\\] '];
+const READERS = [
+  [/\b(?:jest|vitest)\b/, JEST_FAILED, JEST_PASSED],
+  [/\bpytest\b/, PYTEST_FAILED, PYTEST_PASSED],
+  [/\btsc\b/, TSC_FAILED, []],
+  [/\beslint\b/, ESLINT_FAILED, ['\\u2716 \\d+ problems? \\(0 errors']],
+  [/\bprettier\b/, PRETTIER_FAILED, PRETTIER_PASSED],
+  [/^git\b/, GIT_FAILED, GIT_PASSED],
+  // A script can run any of them.
+  [
+    /^/,
+    [
+      ...JEST_FAILED,
+      ...PYTEST_FAILED,
+      ...TSC_FAILED,
+      ...ESLINT_FAILED,
+      ...PRETTIER_FAILED,
+      '^--- FAIL: ',
+      '^FAIL$',
+      '^Found [1-9]\\d* errors?\\b',
+      '^[^\\S\\n]*[1-9]\\d* failing\\b',
+      '^FAILED \\((?:failures|errors)=',
+      '\\b[1-9]\\d* examples?, (?:\\d+ \\w+, )*[1-9]\\d* failures?\\b',
+      '^test result: FAILED',
+      '\\bBUILD FAIL(?:ED|URE)\\b',
+      '^\\*\\* (?:TEST|BUILD) FAILED \\*\\*',
+      '^Failed!  - ',
+      '^npm (?:ERR!|error) (?:code|Lifecycle|command)',
+    ],
+    [
+      ...JEST_PASSED,
+      ...PYTEST_PASSED,
+      ...PRETTIER_PASSED,
+      '^test result: ok\\. [1-9]',
+      '\\b[1-9]\\d* examples?, 0 failures\\b',
+      '^[^\\S\\n]*[1-9]\\d* passing\\b',
+      '\\bBUILD SUCCESS(?:FUL)?\\b',
+      '^\\*\\* (?:TEST|BUILD) SUCCEEDED \\*\\*',
+      '^Passed!  - ',
+      '^Found 0 errors\\b',
+      '^All checks passed!',
+      '^Success: no issues found\\b',
+    ],
+  ],
+].map(([tool, failed, passed]) => ({
+  tool,
+  failed: new RegExp(failed.join('|'), 'm'),
+  passed: passed.length ? new RegExp(passed.join('|'), 'gm') : null,
+}));
+const readerOf = (name) => READERS.find((r) => r.tool.test(name));
+/** What a check prints when it broke off. Tests that pass print such lines too, so its summary counts more. */
+const SAYS_BROKEN =
+  /^(?:Uncaught )?(?:Syntax|Type|Reference|Module\w*)?Error(?: \[\w+\])?: \S|^error(?:\[E\d+\])?: \S/m;
+/** What speaks against a pass: an exit code other than 0, that nothing was run, or that only a part is shown. */
+const SAYS_OTHERWISE =
+  /\b(?:exit(?: ?code| status)?|exited|rc|status)\b["')\]]*[ =:]{1,3}(?:with )?(?:code )?[1-9]\d{0,2}\b|^No tests? (?:files )?found|^\[(?:FAIL|ERROR|error)\] |^<\/?persisted-output>|\b(?:command not found|No such file or directory|Terminated|Killed|timed out)\b/im;
+
+/**
+ * How one check of a command ended: the exit code where it is the checks' own, and what the check printed. A failure
+ * outweighs a pass, and every run needs a pass of its own. '' when it does not show: a pass is never guessed.
+ */
+function checkEnded(checks, name, output, isError) {
+  const reads = readerOf(name);
+  const single = checks.runs.size === 1;
+  if (
+    (reads.failed.test(output) && (single || reads !== READERS.at(-1))) ||
+    (single && isError && checks.bad)
+  ) {
+    return 'failed';
+  }
+  if (!isError && checks.good) {
+    return 'ended without an error';
+  }
+  // What a script prints may be another check's when the command runs several.
+  const own = reads.passed && (single || reads !== READERS.at(-1));
+  const passes = own ? (output.match(reads.passed) || []).length : 0;
+  if (passes > 0) {
+    const against = isError || passes < checks.runs.get(name);
+    return against || SAYS_OTHERWISE.test(output) ? '' : 'passed';
+  }
+  return single && SAYS_BROKEN.test(output) ? 'failed' : '';
+}
+
+// eslint-disable-next-line no-control-regex
+const COLOURS = /\u001b\[[0-9;]*[A-Za-z]/g;
+const CHECK_SAYS =
+  /\b(?:pass(?:ed|ing)?|fail(?:ed|ing|ures?)?|errors?|warnings?|succeeded|successful(?:ly)?|completed?|ok|up to date|built)\b|->/i;
+/** Lines that Claude Code adds to a result. */
+const AROUND = /^(?:Shell cwd was reset to |\[This command modified |<\/?persisted-output>)/;
+/** The line of a check's output that says how it ended: its own result where there is one, a count before a name. */
+function checkLine(name, output, ended) {
+  const lines = output.split('\n').filter((l) => l.trim() && !AROUND.test(l));
+  const reads = readerOf(name);
+  const own = ended === 'failed' ? reads.failed : reads.passed && new RegExp(reads.passed, 'm');
+  let said = own ? lines.filter((l) => own.test(l)) : [];
+  if (ended === 'failed' && said.length === 0) {
+    said = lines.filter((l) => SAYS_BROKEN.test(l));
+  }
+  const counted = (l) => /\b\d+ (?:\w+ )?(?:passed|passing|failed|failing|errors?)\b/i.test(l);
+  const line =
+    said.findLast(counted) ||
+    said.at(-1) ||
+    lines.findLast(counted) ||
+    lines.findLast((l) => CHECK_SAYS.test(l)) ||
+    lines.at(-1) ||
+    '';
+  return line.replace(/\s+/g, ' ').trim();
+}
+
+/** The output of a command as checks are read off it: a result stands in a short line, a very long one is data. */
+const readable = (shown) =>
+  String(shown)
+    .replace(COLOURS, '')
+    .split('\n')
+    .map((l) => (l.length > CHECK_OUTPUT_LINE ? l.slice(0, CHECK_OUTPUT_LINE) : l))
+    .join('\n');
+
+/**
+ * One line for each check a command ran, for a session that keeps proof of its checks. Claude Code marks a result when
+ * something failed behind a pipe; where none of the named checks says so itself, that is said without a name.
+ */
+function checkNotes(checks, shown, isError, result) {
+  const output = readable(shown);
+  const names = [...checks.runs.keys()];
+  const ended = new Map(names.map((n) => [n, checkEnded(checks, n, output, isError)]));
+  const quoted = (name, how) => {
+    const line = clip(redact(stripPrivate(checkLine(name, output, how))), CHECK_LINE_CHARS);
+    return line ? `: "${line}"` : '';
+  };
+  const hidden = Boolean(result && result.hiddenRunFailure);
+  if ((hidden || (isError && checks.bad)) && ![...ended.values()].includes('failed')) {
+    return [`${hidden ? 'a check' : `\`${names.join('` or `')}\``} failed${quoted('', 'failed')}`];
+  }
+  return names
+    .sort((a, b) => Number(ended.get(b) === 'failed') - Number(ended.get(a) === 'failed'))
+    .slice(0, CHECKS_KEPT)
+    .map((name) => {
+      const how = ended.get(name);
+      return `\`${name}\` ${how || 'was run, and how it ended does not show'}${quoted(name, how)}`;
+    });
+}
+
+/** What read_skill writes beside a skill whose owner compares tasks with and without it. */
+const SKILL_USE = /\(skill use ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\)/;
+const READS_SKILL = /(?:^|_)read_skill$/;
+
+/**
+ * How the turns ended in which a skill was opened that its owner compares (its use's id: 'passed' or 'failed'), read off
+ * the checks that ran after it in the same turn: the last run of each counts, and one that failed counts most. A turn
+ * without a check, or marked #nosave, says nothing. A commit is no check of the work.
+ * @param entries Entries of a transcript
+ */
+function usesIn(entries) {
+  const uses = new Map();
+  /** The uses of this turn, each with how the checks after it ended, by name. */
+  let turn = [];
+  let hidden = false;
+  const reading = new Set();
+  const checking = new Map();
+  const settle = () => {
+    for (const { id, ended } of hidden ? [] : turn) {
+      const all = [...ended.values()];
+      if (all.length) {
+        uses.set(id, all.includes('failed') ? 'failed' : 'passed');
+      }
+    }
+    turn = [];
+  };
+  for (const e of entries) {
+    const typed = e && e.type === 'attachment' && e.attachment && e.attachment.prompt;
+    const content = e && !e.isSidechain && e.message && e.message.content;
+    if (startsTurn(e) && !hasToolResult(e)) {
+      settle();
+      hidden = false;
+    }
+    if (typed || (content && e.type === 'user')) {
+      hidden = hidden || NOSAVE.test(cleanUserText(blockText(typed || content), false));
+    }
+    for (const b of Array.isArray(content) ? content : []) {
+      if (b && b.type === 'tool_use') {
+        const command =
+          b.name === 'Bash' && b.input && !b.input.run_in_background && b.input.command;
+        const check = command && turn.length ? checksIn(command) : null;
+        if (READS_SKILL.test(String(b.name))) {
+          reading.add(b.id);
+        } else if (check) {
+          checking.set(b.id, check);
+        }
+      } else if (b && b.type === 'tool_result') {
+        const shown = blockText(b.content);
+        const use = reading.has(b.tool_use_id) && SKILL_USE.exec(shown);
+        const check = checking.get(b.tool_use_id);
+        if (use) {
+          turn.push({ id: use[1], ended: new Map() });
+        } else if (check && turn.length) {
+          const names = [...check.runs.keys()].filter((n) => !/^git\b/.test(n));
+          const output = readable(shown);
+          const ended = names.map((n) => [n, checkEnded(check, n, output, b.is_error)]);
+          // Claude Code's own mark: something failed behind a pipe.
+          if (names.length && e.toolUseResult && e.toolUseResult.hiddenRunFailure) {
+            ended[0][1] = 'failed';
+          }
+          for (const [name, how] of ended.filter((x) => x[1])) {
+            turn.forEach((u) => u.ended.set(name, how));
+          }
+        }
+      }
+    }
+  }
+  settle();
+  return uses;
+}
+
 /** Most records one conversation request names (src/utils/recordRefs.ts). */
 const REFS_MAX = 16;
 
@@ -2905,6 +3239,9 @@ function turnEnd(entries, stopSize) {
   return next < 0 ? entries.size : entries.from[next];
 }
 
+/** What is kept of a session's tool calls: all of them, cut (true), one line per check ('checks'), or nothing (false). */
+const toolsKept = () => setting('capture_tools') || (setting('capture_checks') ? 'checks' : false);
+
 /** User text without the harness's own wrappers (system reminders, command caveats, command output). */
 function cleanUserText(s, includeTools) {
   let t = String(s)
@@ -3104,12 +3441,14 @@ function blockText(content) {
 
 /**
  * The conversation in transcript entries: what the person typed and the assistant's text, in order. Tool calls and
- * results (role "tool", redacted then cut to 200/500 characters) and harness events only when includeTools. Each item
+ * results (role "tool", redacted then cut to 200/500 characters) and harness events only when all is `kept`, one line per
+ * check when only 'checks' are. Each item
  * carries its entry's uuid, so a capture can resume after it. What the person said during a turn (typed while the agent
  * worked, answers to its questions, words added to a refusal) is marked `midturn`. The entry that ends a shell command
  * which makes a commit carries it in `commits` (commitRefs), so it is left out with its turn when that is #nosave.
  */
-function transcriptMessages(entries, includeTools, startSkipping = false) {
+function transcriptMessages(entries, kept, startSkipping = false) {
+  const includeTools = kept === true;
   const items = [];
   // A #nosave prompt hides its turn: everything until the next prompt of the person's own that starts a new turn.
   // A message sent while the turn runs (steering) can start the skip, and then hides the whole turn, but never ends
@@ -3126,6 +3465,8 @@ function transcriptMessages(entries, includeTools, startSkipping = false) {
   const tools = new Map();
   /** Shell commands that make a commit and have not ended yet, by the id of their call. */
   const committing = new Map();
+  /** With capture_checks: the checks that have not ended yet, by the id of their call. */
+  const checking = new Map();
   /** Messages typed during a turn that nothing answered yet: { text, at, index }. */
   let typed = [];
   /** Where the first copies of this turn's prompt are: typed in the turn before, then sent again (see sentAgain). */
@@ -3302,7 +3643,17 @@ function transcriptMessages(entries, includeTools, startSkipping = false) {
                 push('user', answer.text, { midturn: true });
               }
               if (includeTools) {
-                pushTool('Result: ', shown.trim() || '(empty)', TOOL_RESULT_CHARS);
+                push(
+                  'tool',
+                  `Result: ${clipMiddle(redact(stripPrivate(shown.trim() || '(empty)')), TOOL_RESULT_CHARS)}`
+                );
+              }
+              const check = checking.get(b.tool_use_id);
+              if (check) {
+                checking.delete(b.tool_use_id);
+                for (const note of checkNotes(check, shown, b.is_error, e.toolUseResult)) {
+                  push('tool', note);
+                }
               }
             } else if (b && b.type === 'text') {
               const text = INTERRUPTED.test(b.text) ? '' : cleanUserText(b.text, includeTools);
@@ -3327,6 +3678,12 @@ function transcriptMessages(entries, includeTools, startSkipping = false) {
           const command = b.name === 'Bash' && b.input && String(b.input.command);
           if (command && COMMITS.test(command) && ts && typeof e.cwd === 'string') {
             committing.set(b.id, { command, cwd: e.cwd, from: Date.parse(ts) });
+          }
+          // One that runs in the background has not ended when its result comes.
+          const check =
+            kept === 'checks' && command && !b.input.run_in_background && checksIn(command);
+          if (check) {
+            checking.set(b.id, check);
           }
           if (includeTools) {
             pushTool(
@@ -3861,7 +4218,7 @@ function trimBacklog(pending) {
  */
 function previewCapture(app, transcriptPath, opts = {}) {
   RUN_APP = app; // its own settings and key, as in a real run
-  const includeTools = app === 'claude-code' && (opts.includeTools ?? setting('capture_tools'));
+  const includeTools = app === 'claude-code' && (opts.includeTools ?? toolsKept());
   const trimmed = trimBacklog(
     pendingFromTranscript(readTranscript(transcriptPath), null, includeTools)
   );
@@ -3887,7 +4244,8 @@ function previewCapture(app, transcriptPath, opts = {}) {
     base_url: credentials().baseUrl,
     namespace: repo.namespace,
     namespace_source: repo.source,
-    include_tools: includeTools,
+    include_tools: includeTools === true,
+    include_checks: includeTools !== false,
     capture_enabled: setting('capture'),
     requests,
   };
@@ -3956,6 +4314,7 @@ async function captureTranscript(app, input, { flush, waitMs, unsentKey = '' }) 
   if (!canCapture(creds)) {
     return; // a read-only key: recall only
   }
+  let usesRead = new Map();
   const result = await withLock(key, waitMs, async () => {
     let state = loadState(key);
     if (state && state.aside) {
@@ -3968,7 +4327,9 @@ async function captureTranscript(app, input, { flush, waitMs, unsentKey = '' }) 
     if (unsentKey && !mark) {
       return 'nothing'; // the session itself sent it in the meantime
     }
-    const includeTools = setting('capture_tools') && !(mark && !mark.tools);
+    // A turn that was left unsent keeps what was asked for when it was made, and never more than is asked for now.
+    const now = toolsKept();
+    const includeTools = !mark || mark.tools === true ? now : now && (mark.tools || false);
     const repo = mark ? mark.repo : repoNamespace(inputCwd(app, input));
     const person = mark ? mark.end_user || '' : endUserId() || '';
     const entries = readTranscript(
@@ -3976,6 +4337,7 @@ async function captureTranscript(app, input, { flush, waitMs, unsentKey = '' }) 
       state || found ? (state && state.last_uuid) || '' : undefined
     );
     let end = mark ? mark.end : turnEnd(entries, input.stop_size);
+    usesRead = usesIn(entries.filter((_, i) => entries.from[i] < end));
     // A Stop's process that comes after a later Stop's (22 Dec 2026 review: it shortened the marker that one had left,
     // or removed it, and the later turn was lost): it takes the later turns along, or, when a PreCompact left the
     // marker in the middle of one, leaves that marker as it is.
@@ -4257,7 +4619,51 @@ async function captureTranscript(app, input, { flush, waitMs, unsentKey = '' }) 
   if (result === 'locked') {
     log(app, 'capture', 'another capture of this session is running; skipped');
   }
+  await tellUses(app, creds, key, usesRead);
   return result;
+}
+
+const usesPath = (key) => path.join(home(), 'state', `${key}.uses.json`);
+/** Uses of one session that are remembered as told. */
+const USES_KEPT = 50;
+
+/**
+ * Tell PiyAPI how the tasks ended for which a compared skill was opened: the id it gave and passed or failed, nothing
+ * else. One that could not be told is told after the next turn.
+ * @param app Host
+ * @param creds Where to
+ * @param key The session
+ * @param uses From usesIn
+ */
+async function tellUses(app, creds, key, uses) {
+  if (!uses.size) {
+    return;
+  }
+  const told = (readJsonFile(usesPath(key)) || {}).told || {};
+  const news = [...uses].filter(([id, result]) => told[id] !== result).slice(-USES_KEPT);
+  for (const [id, result] of news) {
+    try {
+      const r = await api(
+        app,
+        creds,
+        'POST',
+        `/skills/uses/${id}/result`,
+        { result, shown_by: 'check' },
+        5000
+      );
+      // Not there (any more): never will be. Anything else may be taken next time.
+      if (okJson(r) || r.status === 404) {
+        told[id] = result;
+      }
+    } catch (err) {
+      log(app, 'capture', `the end of a compared task was not told: ${errInfo(err)}`);
+      break;
+    }
+  }
+  if (news.length) {
+    const kept = Object.entries(told).slice(-USES_KEPT);
+    writeJsonAtomic(usesPath(key), { v: 1, told: Object.fromEntries(kept) });
+  }
 }
 
 // ── Claude Code sessions with turns not sent yet ─────────────────────────────────────────────────
@@ -4295,7 +4701,7 @@ function setAside(app, key, mark, state, entries) {
   const items = pendingFromTranscript(
     entries,
     state,
-    Boolean(mark.tools),
+    mark.tools || false,
     loadSentIndex(mark.repo ? mark.repo.namespace : ''),
     mark.end
   );
@@ -5234,7 +5640,8 @@ function sweepNotes(app) {
     names = fs
       .readdirSync(dir)
       .filter(
-        (n) => n.startsWith(`${app}-`) && /\.(?:notes|recall|skills|skills-said)\.json$/.test(n)
+        (n) =>
+          n.startsWith(`${app}-`) && /\.(?:notes|recall|skills|skills-said|uses)\.json$/.test(n)
       );
   } catch {
     // no state folder
@@ -5767,6 +6174,10 @@ module.exports = {
   transcriptMessages,
   commitRefs,
   pendingFromTranscript,
+  checksIn,
+  checkEnded,
+  checkNotes,
+  usesIn,
   previewCapture,
   conversationId,
   setting,

@@ -2,8 +2,9 @@
  * Working with skills (/api/v1/skills): what must stay right about one (tests), work that agents hand to each other
  * (tasks), which skill fits a task (suggestions), and how uses went (outcomes).
  *
- * Importing the SDK adds these methods to PiyAPIClient: offeredSkills, openSkill, suggestSkill, setSkillSuggestions, listSkillTests, addSkillTest,
- * deleteSkillTest, runSkillTests, reportSkillTests, getSkillOutcomes, reportSkillOutcome, createSkillTask,
+ * Importing the SDK adds these methods to PiyAPIClient: offeredSkills, openSkill, suggestSkill, setSkillSuggestions,
+ * setSkillHoldBack, tellSkillUseResult, getSkillsEffect, listSkillTests, addSkillTest,
+ * deleteSkillTest, trySkill, runSkillTests, reportSkillTests, getSkillOutcomes, reportSkillOutcome, createSkillTask,
  * listSkillTasks, getSkillTask, startSkillTaskAttempt, reportSkillTaskAttempt, reopenSkillTask and deleteSkillTask.
  *
  * @example
@@ -124,20 +125,62 @@ export interface SkillTestStanding {
   passed: boolean;
   /** Tests without an answer for the current text. */
   not_run: string[];
-  /** The last run in each place it was tried ("piyapi" for a run on the server). */
+  /** The last runs in each place it was tried ("piyapi" for runs on the server), taken together. */
   targets: Array<{
     target: string;
     at: string;
     passed: number;
+    /** The fewest answers one of the tests was tried with. */
+    tries?: number;
     failing: string[];
     /** Right now, and wrong with the revision in use (or without a skill). */
     fixed: string[];
     /** Wrong now, and right with the revision in use (or without a skill). */
     broke: string[];
+    /** The same tests without any skill, where that was tried: when they all pass, the skill may not be needed. */
+    without?: { passed: number; of: number };
   }>;
 }
 
-type SkillTestAnswers = Record<string, { passed: boolean; output: string }>;
+/** How the tasks of one group ended. */
+export interface SkillTaskGroup {
+  tasks: number;
+  /** Those of which it is known how they ended. */
+  results: number;
+  passed: number;
+}
+
+/** How tasks ended with and without skills, where chance decided which went without. */
+export interface SkillsEffect {
+  with: SkillTaskGroup;
+  without: SkillTaskGroup;
+  /** Points of a hundred that the skills add; null with fewer than 10 results on one side. */
+  points: number | null;
+  /** The true difference lies between these with 95% certainty. */
+  low: number | null;
+  high: number | null;
+  verdict: 'too_few' | 'not_certain' | 'helps' | 'harms';
+}
+
+/** right of `of` answers were right; one of the wrong ones is shown when there was any. */
+type SkillTestAnswers = Record<
+  string,
+  { passed: boolean; output: string; right?: number; of?: number }
+>;
+
+/** What an agent would do about one request, as numbered steps. Nothing was carried out. */
+export interface SkillTry {
+  skill_id: string;
+  digest: string;
+  task: string;
+  answers: {
+    skill: { revision: number; output: string };
+    /** With the revision in use, when that is another one. */
+    served?: { revision: number; output: string };
+    /** Without a skill. */
+    none: { output: string };
+  };
+}
 
 export interface SkillTestRun {
   skill_id: string;
@@ -154,10 +197,10 @@ export interface SkillTestReport {
   target: string;
   /** `digest` of the text that was tried. */
   digest: string;
-  /** Test id to the answer given with the skill. */
-  outputs: Record<string, string>;
-  /** Test id to the answer given without it. */
-  without?: Record<string, string>;
+  /** Test id to the answer given with the skill, or to several answers (up to 10): one right answer proves little. */
+  outputs: Record<string, string | string[]>;
+  /** Test id to the answer or answers given without it. */
+  without?: Record<string, string | string[]>;
 }
 
 export type SkillOutcome =
@@ -302,7 +345,7 @@ declare module './client' {
         /** What it is to be applied to, in the user's words. */
         task?: string;
       }
-    ): Promise<Skill & { skill_md: string }>;
+    ): Promise<Skill & { skill_md: string; use?: { id: string; held_back: boolean } }>;
     /**
      * Which approved skill fits a task: one, a question to settle first, or none. Only skills whose owner allows it. The
      * answer holds no instructions; read the skill by its id.
@@ -314,6 +357,43 @@ declare module './client' {
       enabled: boolean,
       options?: SkillWriteOptions
     ): Promise<SkillChange>;
+    /**
+     * Let 10 or 50 of a hundred tasks go without a skill, by chance, to see what it changes; 0 for none. Only a signed-in
+     * owner can switch it on. openSkill then rejects for those tasks with SKILL_HELD_BACK, and names the use.
+     */
+    setSkillHoldBack(
+      id: string,
+      percent: 0 | 10 | 50,
+      options?: SkillWriteOptions
+    ): Promise<SkillChange>;
+    /**
+     * Say how the task ended for which a compared skill was opened (`use.id` of openSkill, or of the error). Only the end of
+     * a check counts, such as a test or a build: not what an agent thinks of its own work.
+     */
+    tellSkillUseResult(
+      useId: string,
+      result: 'passed' | 'failed',
+      options?: CallOptions
+    ): Promise<{
+      use_id: string;
+      held_back: boolean;
+      result: 'passed' | 'failed';
+      shown_by: 'check' | 'owner';
+    }>;
+    /** What skills change, from tasks that went with and without them by chance: together, and one by one. */
+    getSkillsEffect(options?: CallOptions & { namespace?: string; skillId?: string }): Promise<{
+      together: SkillsEffect;
+      skills: Array<
+        SkillsEffect & {
+          skill_id: string;
+          name: string;
+          namespace: string;
+          revision: number;
+          /** The share it is held back by now; null when it is not. */
+          percent: number | null;
+        }
+      >;
+    }>;
     /** What must stay right about a skill, over all its revisions, and how its text stands against that. */
     listSkillTests(
       id: string,
@@ -332,7 +412,10 @@ declare module './client' {
       testId: string,
       options?: CallOptions
     ): Promise<{ id: string; deleted: true }>;
-    /** Try a skill on its tests with the account's own model key (2 or 3 model calls per test); sent once. */
+    /** See what an agent would do about a request with this text, with the revision in use and without a skill (2 or 3
+     * model calls with the account's own key). Nothing is carried out and no answer is kept. */
+    trySkill(id: string, task: string, options?: CallOptions): Promise<SkillTry>;
+    /** Try a skill on its tests, several times each, with the account's own model key (4 to 11 calls per test); sent once. */
     runSkillTests(id: string, options?: CallOptions): Promise<SkillTestRun>;
     /** Hand in the answers an agent gave to the tests; the server grades them. */
     reportSkillTests(
@@ -404,8 +487,8 @@ declare module './client' {
   }
 }
 
-/** A test run asks a model two or three times per test, so it gets longer than other calls. */
-const TEST_RUN_TIMEOUT_MS = 180_000;
+/** A test run asks a model several times per test, so it gets as long as the server gives it. */
+const TEST_RUN_TIMEOUT_MS = 300_000;
 const TASKS = '/api/v1/skills/tasks';
 const taskPath = (id: string, rest = '') => `${TASKS}/${encodeURIComponent(id)}${rest}`;
 
@@ -415,9 +498,13 @@ type SkillWork = Pick<
   | 'openSkill'
   | 'suggestSkill'
   | 'setSkillSuggestions'
+  | 'setSkillHoldBack'
+  | 'tellSkillUseResult'
+  | 'getSkillsEffect'
   | 'listSkillTests'
   | 'addSkillTest'
   | 'deleteSkillTest'
+  | 'trySkill'
   | 'runSkillTests'
   | 'reportSkillTests'
   | 'getSkillOutcomes'
@@ -471,6 +558,32 @@ const methods: SkillWork & ThisType<PiyAPIClient> = {
       ...once(options),
     });
   },
+  setSkillHoldBack(id, percent, options = {}) {
+    return httpOf(this).request({
+      method: 'POST',
+      path: skillPath(id, '/hold-back'),
+      body: { percent, ...versionOf(options) },
+      ...once(options),
+    });
+  },
+  tellSkillUseResult(useId, result, options) {
+    return httpOf(this).request({
+      method: 'POST',
+      path: `/api/v1/skills/uses/${encodeURIComponent(useId)}/result`,
+      body: { result, shown_by: 'check' },
+      // The same end twice is one end.
+      replaySafe: true,
+      ...pass(options),
+    });
+  },
+  getSkillsEffect(options = {}) {
+    return httpOf(this).request({
+      method: 'GET',
+      path: '/api/v1/skills/effect',
+      params: { namespace: options.namespace, skill_id: options.skillId },
+      ...pass(options),
+    });
+  },
   listSkillTests(id, options) {
     return httpOf(this).request({
       method: 'GET',
@@ -492,6 +605,15 @@ const methods: SkillWork & ThisType<PiyAPIClient> = {
     return httpOf(this).request({
       method: 'DELETE',
       path: skillPath(id, `/tests/${encodeURIComponent(testId)}`),
+      ...pass(options),
+    });
+  },
+  trySkill(id, task, options) {
+    return httpOf(this).request({
+      method: 'POST',
+      path: skillPath(id, '/try'),
+      body: { task },
+      timeout: TEST_RUN_TIMEOUT_MS,
       ...pass(options),
     });
   },

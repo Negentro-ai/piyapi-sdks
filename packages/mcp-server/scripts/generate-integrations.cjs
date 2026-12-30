@@ -150,7 +150,15 @@ const CLAUDE_USER_CONFIG = {
     type: 'boolean',
     title: 'Include tool calls',
     description:
-      'Also save tool calls (first 200 characters) and tool results (first 500 characters).',
+      'Also save tool calls (first 200 characters) and tool results (500 characters from their start and end).',
+    default: false,
+    required: false,
+  },
+  capture_checks: {
+    type: 'boolean',
+    title: 'Keep proof of checks',
+    description:
+      'Save one line for each test run, build, lint, commit or deploy: the command without its arguments, whether it passed, failed or does not show it, and the line of its output that says so (secrets redacted). A skill drafted from a session is judged by it.',
     default: false,
     required: false,
   },

@@ -2001,6 +2001,8 @@ export async function runHooks(
         namespace: string;
         namespace_source: string;
         include_tools: boolean;
+        /** Of tool calls, one line per check. */
+        include_checks: boolean;
         capture_enabled: boolean;
         requests: Array<{ messages: unknown[] }>;
       };
@@ -2037,7 +2039,7 @@ export async function runHooks(
         installedNote,
         `Source: ${transcript ? transcript : 'a sample conversation with fake secrets'}`,
         `Namespace: ${preview.namespace} (from the ${preview.namespace_source === 'remote' ? 'git remote' : preview.namespace_source === 'path' ? 'folder path; no git remote' : 'namespace setting'})`,
-        `Tool calls: ${preview.include_tools ? 'included' : 'left out'}. Capture is ${preview.capture_enabled ? 'on' : 'OFF: nothing would be sent'}.`,
+        `Tool calls: ${preview.include_tools ? 'included' : preview.include_checks ? 'one line for each check' : 'left out'}. Capture is ${preview.capture_enabled ? 'on' : 'OFF: nothing would be sent'}.`,
         '',
         `Would send ${count} message(s) in ${preview.requests.length} request(s) to POST ${preview.base_url}${preview.route}`,
         'with Authorization: Bearer <your key>. Nothing was sent.',

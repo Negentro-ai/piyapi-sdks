@@ -8,9 +8,9 @@ Technical Specification, Operational Architecture, and Complete User Manual for 
 | Property                     | Value                                                              |
 | :--------------------------- | :----------------------------------------------------------------- |
 | Package Name                 | `@piyapi/mcp-server`                                               |
-| Specification Version        | `2.7.0`                                                            |
+| Specification Version        | `2.8.0`                                                            |
 | Protocol Standard            | MCP `2025-11-25`, `2025-06-18`, `2024-11-05`                       |
-| Registered Tool Count        | 60 tools (65 with the opt-in `branches` profile, 64 with `skills`) |
+| Registered Tool Count        | 60 tools (65 with the opt-in `branches` profile, 65 with `skills`) |
 | Connected Resources          | 7 resources and 4 resource templates                               |
 | Workflow Prompts             | 6 prompts (7 with the opt-in `branches` profile)                   |
 | Automated Tests              | 42 test suites, run before every release                           |
@@ -936,14 +936,15 @@ Offered only with `PIYAPI_MCP_PROFILE=full,branches` (or by name in `PIYAPI_MCP_
 | `branch_merge`   | `branch_id`, `id`, `resolve_conflicts` (`strategy`: "branch" or "main")                  | Merge a speculative branch into the primary memory graph.                                             |
 | `branch_discard` | `branch_id`, `id`                                                                        | Discard a speculative branch and purge all sandboxed mutations cleanly.                               |
 
-### Skill Tools (2 by themselves, 4 in the profile)
+### Skill Tools (3 by themselves, 5 in the profile)
 
-A skill is a procedure learned from a finished session that the account owner approved. When there is one whose owner lets agents be told about it, `read_skill` and `report_skill` join the tools by themselves, with the skills' names and descriptions in `read_skill`: agents seldom look for a skill on their own, and choose well from a list they see. Without such a skill the tool list does not change, and costs nothing more.
+A skill is a procedure learned from a finished session that the account owner approved. When there is one whose owner lets agents be told about it, `read_skill`, `report_skill` and `draft_skill` join the tools by themselves, with the skills' names and descriptions in `read_skill`: agents seldom look for a skill on their own, and choose well from a list they see. Without such a skill the tool list does not change, and costs nothing more.
 
 - **Which skills:** those of the repository the server was started in and of the `default` namespace, at most 6,000 characters. `PIYAPI_MCP_SKILLS=work,default` names other namespaces, `off` shows none. When not all fit, `suggest_skill` joins too.
 - **The PiyAPI hooks** help where they are installed. Codex and Cursor keep outside tools from their model until it looks for one, so there the hook gives the same list: both get it when a session starts. In Codex that is a hook of its own: until you trust it in `/hooks`, the list comes with the first prompt instead, where it helps a little less. In Claude Code and Codex one line then stands beside each prompt and asks to open the skill that fits first. No prompt is sent anywhere for it. `PIYAPI_HOOKS_SESSION_SKILLS=false` turns all of this off.
 - **Not shown** to apps signed in with OAuth, and not when `PIYAPI_MCP_TOOLS` names the tools without `read_skill`. There, and everywhere else, approved skills are prompts and resources for the user to pick.
-- `PIYAPI_MCP_PROFILE=core,skills` offers all four at all times.
+- `PIYAPI_MCP_PROFILE=core,skills` offers all five at all times.
+- **Drafting:** "make a skill from what we just did" makes the agent call `draft_skill`. It drafts from the piece of work you mean, in a session that the PiyAPI hooks stored. The draft waits in the dashboard, and no agent can use it until you approve it there. "Bring this SKILL.md into PiyAPI" makes it send the file instead (`skill_md`): the text is kept word for word, and no model is called.
 
 | Tool            | Inputs                                                                                                                                         | Description                                                                                                                                                                                       |
 | :-------------- | :--------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -951,6 +952,7 @@ A skill is a procedure learned from a finished session that the account owner ap
 | `read_skill`    | `skill` (name or id), `task`, `inputs`                                                                                                         | The steps of one approved skill as in use now. Refused once its owner withdrew it.                                                                                                                |
 | `skill_task`    | `action` (start, read, attempt, report), `skill_id`, `task_id`, `request`, `subject`, `attempts`, `attempt`, `status`, `result`, `valid_until` | Work that one agent can hand to another by its id. Attempts are counted over all agents, a result about another subject is not used, and an attempt whose outcome is unknown waits for the owner. |
 | `report_skill`  | `id`, `outcome`, `note`, `task`                                                                                                                | How following a skill went; the owner sees it.                                                                                                                                                    |
+| `draft_skill`   | `about`, or `session_id` and `piece`, or `skill_md`; `namespace`                                                                               | A draft of a skill from finished work, or why there is none. Costs one call with the account's model key, with `skill_md` none; the owner approves it in the dashboard.                           |
 
 ### Category 13: Compliance and Entity Masking (1 tool)
 
@@ -1077,7 +1079,7 @@ npm test
 node scripts/test-live-stdio-client.cjs
 ```
 
-### What the published package serves (checked 28 December 2026, version 2.7.0)
+### What the published package serves (checked 30 December 2026, version 2.8.0)
 
 ```
 Protocol versions accepted     2025-11-25, 2025-06-18, 2024-11-05

@@ -38,6 +38,8 @@ const skill = (d, namespace, name, description, more = {}) => ({
 let SKILLS = [];
 /** GET /skills/offered: null is a server without the route. */
 let OFFER = null;
+/** What POST /skills/propose answers. */
+let PROPOSED = null;
 let offerDelayMs = 0;
 const START = [
   skill('1', 'repo.app', 'deploy-staging', 'Deploy the app to staging.', {
@@ -107,12 +109,30 @@ function startApi() {
         }
         if (req.method === 'POST' && p === '/skills/open') {
           const s = SKILLS.find((x) => [x.id, x.name].includes(body.skill));
+          if (body.task === 'compare this') {
+            return send(200, {
+              ...s,
+              skill_md: '1. Do it\n',
+              flags: ['one_step', 'fact_changed:7c1f:db:5432'],
+              use: { id: uuid('8'), held_back: false },
+            });
+          }
+          if (body.task === 'go without') {
+            return send(409, {
+              error: 'SKILL_HELD_BACK',
+              message: 'This skill is held back for this task, by chance. Go on without it.',
+              details: { use: { id: uuid('9'), held_back: true } },
+            });
+          }
           return s?.status === 'approved'
             ? send(200, { ...s, skill_md: `# ${s.name}\n\n1. Do it\n` })
             : send(409, { error: 'INVALID_SKILL_STATUS', message: 'no longer in use' });
         }
         if (req.method === 'POST' && p === '/skills/suggest') {
           return send(200, { decision: 'suggest', skill: { id: uuid('2') }, asked: body });
+        }
+        if (req.method === 'POST' && (p === '/skills/propose' || p === '/skills')) {
+          return send(201, PROPOSED);
         }
         if (p.startsWith('/skills/tasks/') || /\/(tasks|outcomes)$/.test(p)) {
           if (p.endsWith('/attempts')) {
@@ -371,7 +391,7 @@ async function connect(api, env = {}) {
     console.log(
       'Test 11: without skills to show, the skill tools are offered only with their profile'
     );
-    const skillTools = ['suggest_skill', 'read_skill', 'skill_task', 'report_skill'];
+    const skillTools = ['suggest_skill', 'read_skill', 'skill_task', 'report_skill', 'draft_skill'];
     const offered = async (c) => (await c.listTools()).tools.map((t) => t.name);
     const byDefault = await offered(client);
     assert.deepStrictEqual(
@@ -416,6 +436,20 @@ async function connect(api, env = {}) {
       assert.ok(!(await call('read_skill', { skill: said })).isError, said);
       assert.strictEqual(calls.at(-1).body.skill, 'deploy-staging');
     }
+    // A task whose end is compared: the mark is for the editor hook, and going without the skill is no error.
+    const compared = await call('read_skill', { skill: uuid('2'), task: 'compare this' });
+    assert.ok(compared.text.endsWith(` (skill use ${uuid('8')})`));
+    // A value that a memory no longer says is named, for the agent to look it up.
+    assert.match(
+      compared.text,
+      /A memory that said "db:5432" was corrected after this was written\./
+    );
+    const without = await call('read_skill', { skill: uuid('2'), task: 'go without' });
+    assert.ok(!without.isError);
+    assert.strictEqual(
+      without.text,
+      `This skill is held back for this task, by chance. Go on without it. (skill use ${uuid('9')})`
+    );
     const withdrawn = await call('read_skill', { skill: uuid('4') });
     assert.ok(withdrawn.isError && /no longer in use/.test(withdrawn.text), withdrawn.text);
     const made = await json('skill_task', {
@@ -452,6 +486,45 @@ async function connect(api, env = {}) {
     });
     assert.strictEqual(said.did, `POST /skills/${uuid('2')}/outcomes`);
     assert.deepStrictEqual(calls.at(-1).body, { outcome: 'worked', task: 'may they export' });
+    // Drafting: from this repository's sessions, with a word on what happens next.
+    PROPOSED = {
+      skills: [{ id: uuid('5'), name: 'ship', description: 'Ship it.', revision: 2, flags: [] }],
+      transcript: { pieces: [{ title: 'ship the release' }] },
+    };
+    const drafted = await json('draft_skill', { about: 'the release we shipped' });
+    assert.deepStrictEqual(calls.at(-1).body, { namespace: own, about: 'the release we shipped' });
+    assert.deepStrictEqual(drafted.drafts, [
+      { id: uuid('5'), name: 'ship', description: 'Ship it.', changes_revision: 1 },
+    ]);
+    assert.deepStrictEqual(drafted.from, ['ship the release']);
+    assert.ok(/until they approve it/.test(drafted.next));
+    PROPOSED = { skills: [], no_skill: { reason: 'no_proof', message: 'Nothing shows it.' } };
+    const empty = await json('draft_skill', { session_id: 's', piece: 'abc', namespace: 'x' });
+    assert.deepStrictEqual(calls.at(-1).body, { namespace: 'x', session_id: 's', pieces: ['abc'] });
+    assert.deepStrictEqual(empty, { drafts: [], from: [], reason: 'Nothing shows it.' });
+    // A file the user has already goes as it is, and nothing is drafted.
+    const md = '---\nname: ship\ndescription: Ships.\n---\n# Ship\n\nPush it.\n';
+    PROPOSED = {
+      id: uuid('6'),
+      name: 'ship',
+      status: 'proposed',
+      revision: 1,
+      flags: ['outcome_unverified'],
+      created: true,
+      left_out: ['the setting "allowed-tools"'],
+    };
+    const brought = await json('draft_skill', { skill_md: md });
+    assert.deepStrictEqual(calls.at(-1).body, { namespace: own, skill_md: md });
+    assert.ok(/until they approve it/.test(brought.next));
+    assert.deepStrictEqual(brought.left_out, ['the setting "allowed-tools"']);
+    assert.strictEqual(brought.changes_revision, undefined);
+    PROPOSED = { ...PROPOSED, status: 'approved', created: false, flags: [], left_out: [] };
+    assert.deepStrictEqual(await json('draft_skill', { skill_md: md, namespace: 'x' }), {
+      id: uuid('6'),
+      name: 'ship',
+      status: 'approved',
+      already_there: true,
+    });
     const sentSoFar = calls.length;
     for (const [name, args] of [
       ['suggest_skill', {}],
@@ -461,6 +534,8 @@ async function connect(api, env = {}) {
       ['skill_task', { action: 'delete', task_id: TASK }],
       ['skill_task', { action: 'attempt', task_id: 'x' }],
       ['report_skill', { outcome: 'worked' }],
+      ['draft_skill', {}],
+      ['draft_skill', { piece: 'abc' }],
     ]) {
       assert.ok((await call(name, args)).isError, `${name} ${JSON.stringify(args)}`);
     }
@@ -484,7 +559,12 @@ async function connect(api, env = {}) {
       };
     };
     const shown = await tools();
-    assert.deepStrictEqual(shown.names, [...byDefault, 'read_skill', 'report_skill']);
+    assert.deepStrictEqual(shown.names, [
+      ...byDefault,
+      'read_skill',
+      'report_skill',
+      'draft_skill',
+    ]);
     assert.ok(shown.reader.inputSchema.properties.skill.description.endsWith(`\n${list}`));
     // Claude Code keeps 2,048 characters of a description, and hides a tool that is not marked.
     assert.ok(shown.tools.every((t) => t.name !== 'read_skill' || t.description.length < 1000));
@@ -518,6 +598,7 @@ async function connect(api, env = {}) {
       'suggest_skill',
       'read_skill',
       'report_skill',
+      'draft_skill',
     ]);
     assert.ok(
       /and 7 more .*suggest_skill$/.test(many.reader.inputSchema.properties.skill.description)

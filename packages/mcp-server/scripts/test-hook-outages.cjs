@@ -88,10 +88,16 @@ async function world(name) {
     fs
       .readdirSync(state)
       .filter((f) => f.endsWith('.unsent.json'))
-      .map((f) => ({
-        file: path.join(state, f),
-        raw: fs.readFileSync(path.join(state, f), 'utf8'),
-      }));
+      .flatMap((f) => {
+        const file = path.join(state, f);
+        try {
+          return [{ file, raw: fs.readFileSync(file, 'utf8') }];
+        } catch (e) {
+          // The hook delivered and removed it after it was listed (30 Dec 2026, a run of the public repository).
+          if (e.code === 'ENOENT') return [];
+          throw e;
+        }
+      });
   w.texts = () => w.got.map((m) => m.text);
   return w;
 }

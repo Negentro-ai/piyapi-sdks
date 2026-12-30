@@ -2149,8 +2149,8 @@ for (const tool of [...TOOLS, ...BRANCH_TOOLS] as Array<{
  *   PIYAPI_MCP_PROFILE=research    search and fetch only (ChatGPT deep research; research-tools.ts)
  *   PIYAPI_MCP_PROFILE=core,research   profiles combine
  *   PIYAPI_MCP_PROFILE=full,branches   adds the experimental branch_* tools (BRANCH_TOOLS) and their prompt
- *   PIYAPI_MCP_PROFILE=core,skills     adds suggest_skill, read_skill, skill_task and report_skill (skill-tools.ts);
- *                                  read_skill and report_skill are there without it once the user has a skill that
+ *   PIYAPI_MCP_PROFILE=core,skills     adds suggest_skill, read_skill, skill_task, report_skill and draft_skill (skill-tools.ts);
+ *                                  read_skill, report_skill and draft_skill are there without it once the user has a skill that
  *                                  agents may be told about (skill-offer.ts)
  *   PIYAPI_MCP_TOOLS=a,b,c         an explicit list (takes precedence over the profile)
  *   PIYAPI_MCP_SCHEMAS=full|lean   full or lean parameter lists (default: lean for the core profile and explicit

@@ -55,6 +55,17 @@ const CALLS: Array<[(c: PiyAPIClient) => Promise<unknown>, string, unknown?]> = 
     'POST /skills/{id}/suggestions',
     { enabled: true, expected_updated_at: 'x' },
   ],
+  [
+    (c) => c.setSkillHoldBack(ID, 10, { expectedUpdatedAt: 'x' }),
+    'POST /skills/{id}/hold-back',
+    { percent: 10, expected_updated_at: 'x' },
+  ],
+  [
+    (c) => c.tellSkillUseResult(ID, 'passed'),
+    'POST /skills/uses/{id}/result',
+    { result: 'passed', shown_by: 'check' },
+  ],
+  [(c) => c.getSkillsEffect({ skillId: ID }), 'GET /skills/effect'],
   [(c) => c.listSkillTests(ID), 'GET /skills/{id}/tests'],
   [
     (c) => c.addSkillTest(ID, { kind: 'fix', task: 't', expected: 'NO' }),

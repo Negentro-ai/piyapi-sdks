@@ -1,6 +1,6 @@
 {
   "name": "@piyapi/mcp-server",
-  "version": "2.7.0",
+  "version": "2.8.0",
   "mcpName": "io.github.Negentro-ai/piyapi",
   "description": "Long-term memory for AI agents over MCP: store, search and answer from each user's memories in Claude Code, Cursor, Codex, Claude Desktop, VS Code and other MCP clients. 60 tools (5 in the core profile), 6 prompts, 7 resources and 3 resource templates; one-command installer for 20 apps.",
   "main": "dist/index.js",

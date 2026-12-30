@@ -545,6 +545,13 @@ await client.reportSkillTaskAttempt(task.id, {
 });
 ```
 
+- To draft from one piece of a long session, name it: `proposeSkills({ about: 'the release we shipped' })`, or pick it with
+  `listSkillSessions`, `getSkillSession` and `pieces`. When no skill comes out, `no_skill.message` says why.
+- A `SKILL.md` you have already: `createSkill({ skill_md })` stores it word for word as a draft. `left_out` says what is not
+  kept. With `{ name, description, steps }` it is one you wrote yourself.
+- `trySkill(id, 'Ship build 41')` shows what an agent would do with the skill and without it, before you approve it.
+- `setSkillHoldBack(id, 10)` lets one task in ten go without an approved skill, chosen by chance; `getSkillsEffect()` then says
+  how the tasks ended with and without it, and how sure that is.
 - A change whose answer was lost is sent again with the same `Idempotency-Key` and happens once. `runSkillTests` and
   `reopenSkillTask` are sent once.
 - `approveSkill`, `deleteSkillTest`, `reopenSkillTask` and switching suggestions on need the owner's signed-in session:

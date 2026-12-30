@@ -86,7 +86,7 @@ npx -y @piyapi/mcp-server --http --host 127.0.0.1                               
 
   - Not yet tried inside ChatGPT or claude.ai themselves.
 
-- **The configs here pin `@piyapi/mcp-server@2.7.0`**, so every app runs the same tested build.
+- **The configs here pin `@piyapi/mcp-server@2.8.0`**, so every app runs the same tested build.
   `npm run generate:integrations` in `packages/mcp-server` rewrites them for each release, and `npm test` there fails
   when a file in this folder, this one included, names another version.
 - **The installer and `--http` need 2.2.0 or later.** 2.2.0 has been `latest` on npm since 2026-11-01, so

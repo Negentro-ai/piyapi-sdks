@@ -61,6 +61,7 @@ interface ApprovedSkill {
 export interface SkillText extends ApprovedSkill {
   digest?: string;
   skill_md: string;
+  flags?: string[];
 }
 
 /** What a piyapi://skills or piyapi://skill-revisions URI names. */
@@ -231,6 +232,11 @@ export function skillMessage(skill: SkillText, args: Record<string, unknown>): s
   const have = inputs.filter((i) => given(args[i.name]));
   const missing = inputs.filter((i) => !given(args[i.name]));
   const task = inputs.some((i) => i.name === 'task') ? '' : given(args.task);
+  // fact_changed:<memory id>:<old value>, until the owner has looked at it.
+  const outdated = (skill.flags ?? []).flatMap((f) => {
+    const [kind, , ...value] = f.split(':');
+    return kind === 'fact_changed' ? [`"${value.join(':')}"`] : [];
+  });
   return [
     `Follow this skill (approved in PiyAPI, namespace "${skill.namespace}").`,
     skill.skill_md,
@@ -241,6 +247,11 @@ export function skillMessage(skill: SkillText, args: Record<string, unknown>): s
       ? [
           `Not given: ${missing.map((i) => i.name + (i.description ? ` (${i.description})` : '')).join('; ')}. ` +
             'If the conversation does not say it, ask for it before the first step; do not guess.',
+        ]
+      : []),
+    ...(outdated.length > 0
+      ? [
+          `A memory that said ${outdated.join(', ')} was corrected after this was written. Look up what is true now with search_memories before you use that.`,
         ]
       : []),
     ...(task ? [`Task: ${task}`] : []),

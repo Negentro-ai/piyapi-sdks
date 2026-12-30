@@ -236,6 +236,7 @@ async function run() {
     'api_key',
     'capture',
     'capture_tools',
+    'capture_checks',
     'session_context',
     'prompt_recall',
     'context_tokens',
@@ -243,6 +244,7 @@ async function run() {
     assert.ok(uc[k] && uc[k].title && uc[k].description, `userConfig.${k}`);
   }
   assert.strictEqual(uc.capture_tools.default, false);
+  assert.strictEqual(uc.capture_checks.default, false);
   assert.strictEqual(uc.prompt_recall.default, false);
   const script = read('claude-code/scripts/piyapi-hook.cjs');
   assert.ok(script.includes(`HOOKS_VERSION = '${PKG.version}'`));

@@ -7,8 +7,8 @@ PiyAPI checkout, then sync the mirror.
 
 | Package | Registry | Current |
 | --- | --- | --- |
-| `@piyapi/sdk` | npm | 1.5.0 |
-| `@piyapi/mcp-server` | npm | 2.7.0 |
+| `@piyapi/sdk` | npm | 1.6.0 |
+| `@piyapi/mcp-server` | npm | 2.8.0 |
 | `@piyapi/ai-sdk` | npm | 0.3.0 |
 | `@piyapi/memory-widget` | npm | 0.1.2 |
 | `piyapi-memory` | PyPI | 0.4.0 (0.5.0 is in this repository and waits for the PyPI setup below) |

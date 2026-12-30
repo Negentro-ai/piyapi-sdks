@@ -109,6 +109,9 @@ const server = http.createServer((req, res) => {
     if (mode === '500') {
       return send(500, { error: 'INTERNAL' });
     }
+    if (/^\/api\/v1\/skills\/uses\/[^/]+\/result$/.test(req.url)) {
+      return send(200, { use_id: req.url.split('/')[5], ...body });
+    }
     if (req.url === '/api/v1/ask' && askDelayFor) {
       const ms = askDelayFor();
       if (ms > 0) {
@@ -491,6 +494,196 @@ async function run() {
   const [call, result] = tool.split('\n\n');
   assert.ok(call.length < 'Call Bash: '.length + 200 + 40, `tool call not cut: ${call.length}`);
   assert.ok(result.length < 'Result: '.length + 500 + 40, `tool result not cut: ${result.length}`);
+  console.log('  [PASS]');
+
+  console.log('Test 6b: capture_checks keeps one line for each check, and nothing else of a tool');
+  {
+    const run = (id, command, output, more = {}) => [
+      assistant([{ type: 'tool_use', id, name: 'Bash', input: { command, ...more.input } }]),
+      {
+        type: 'user',
+        uuid: uuid(),
+        timestamp: ts(),
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: id,
+              content: output,
+              is_error: more.error || false,
+            },
+          ],
+        },
+        ...(more.hidden ? { toolUseResult: { stdout: output, hiddenRunFailure: 'tests' } } : {}),
+      },
+    ];
+    // Made anew each time: what was sent once in a repository is not sent again.
+    const entries = () => [
+      user('make the total right'),
+      ...run('c1', 'cat private/notes.txt', 'zqsecretnote'),
+      ...run(
+        'c2',
+        'cd /Users/ann && npm test -- --grep zqcustomer',
+        'Tests:       12 passed, 12 total\nTime: 3 s'
+      ),
+      ...run('c3', 'npm run lint', 'src/a.ts\n  2 errors found', { error: true }),
+      ...run('c4', 'npm run build | tail -3', 'built in 3 s'),
+      // Behind a pipe the exit code is not the check's: what it printed counts, and Claude Code's own mark.
+      ...run(
+        'c8',
+        'npx jest x 2>&1 | tail -5',
+        'Test Suites: 1 failed, 2 passed, 3 total\nTests: 12 passed, 12 total'
+      ),
+      ...run(
+        'c9',
+        'npx prettier --check a; npx vitest run b | grep -v zq',
+        'All matched files use Prettier code style!\nTest Files  2 passed (2)\nTests  9 passed (9)'
+      ),
+      ...run('c10', 'npx jest y | grep Tests', 'Tests: 3 passed, 3 total'),
+      ...run('c11', './zqrun.sh; npx tsc --noEmit', 'Tests: 1 failed, 2 total', { hidden: true }),
+      ...run('c5', "git add -A && git commit -m 'zqmessage; npm test'", '[main 4f0c1d2] zqtitle'),
+      ...run('c6', 'npm run e2e', 'Command running in background', {
+        input: { run_in_background: true },
+      }),
+      ...run('c7', 'npx jest a', `Tests: 1 passed, key ${SECRETS.github_pat}`),
+      assistant([text('It is right now.')]),
+    ];
+    const toolsOf = async (env) => {
+      clear();
+      const sid = crypto.randomUUID();
+      const file = path.join(TMP, `${sid}.jsonl`);
+      writeTranscript(file, entries());
+      await runHook(
+        ['capture', '--flush'],
+        { ...stop, session_id: sid, transcript_path: file },
+        env
+      );
+      return ingests()[0]
+        .body.messages.filter((m) => m.role === 'tool')
+        .map((m) => m.content);
+    };
+    const lines = (await toolsOf({ CLAUDE_PLUGIN_OPTION_CAPTURE_CHECKS: 'true' })).join('\n\n');
+    assert.deepStrictEqual(lines.split('\n\n').slice(0, 9), [
+      '`npm test` ended without an error: "Tests: 12 passed, 12 total"',
+      '`npm run lint` failed: "2 errors found"',
+      '`npm run build` was run, and how it ended does not show: "built in 3 s"',
+      '`npx jest` failed: "Test Suites: 1 failed, 2 passed, 3 total"',
+      '`npx prettier --check` passed: "All matched files use Prettier code style!"',
+      '`npx vitest` passed: "Test Files 2 passed (2)"',
+      '`npx jest` was run, and how it ended does not show: "Tests: 3 passed, 3 total"',
+      'a check failed: "Tests: 1 failed, 2 total"',
+      '`git commit` ended without an error: "[main 4f0c1d2] zqtitle"',
+    ]);
+    assert.strictEqual(lines.split('\n\n').length, 10, lines);
+    for (const no of [
+      'zqsecretnote',
+      'zqcustomer',
+      'zqmessage',
+      'zqrun',
+      '/Users/ann',
+      'e2e',
+      'github_pat_',
+    ]) {
+      assert.ok(!lines.includes(no), `${no} was sent: ${lines}`);
+    }
+    assert.deepStrictEqual(await toolsOf({}), []);
+    assert.deepStrictEqual(await toolsOf({ CLAUDE_PLUGIN_OPTION_CAPTURE_CHECKS: 'perhaps' }), []);
+    // capture_tools keeps more, so it counts first.
+    const all = await toolsOf({
+      CLAUDE_PLUGIN_OPTION_CAPTURE_CHECKS: 'true',
+      CLAUDE_PLUGIN_OPTION_CAPTURE_TOOLS: 'true',
+    });
+    assert.ok(all.join('').includes('Call Bash:') && !all.join('').includes('ended without'));
+  }
+  console.log('  [PASS]');
+
+  console.log('Test 6c: the end of a task for which a compared skill was opened is told, once');
+  {
+    const USE = (n) => `00000000-0000-4000-8000-00000000000${n}`;
+    const tool = (name, input, output, more = {}) => {
+      const id = `t${uuid()}`;
+      return [
+        assistant([{ type: 'tool_use', id, name, input }]),
+        {
+          type: 'user',
+          uuid: uuid(),
+          timestamp: ts(),
+          message: {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: id,
+                content: output,
+                is_error: Boolean(more.error),
+              },
+            ],
+          },
+          ...(more.hidden ? { toolUseResult: { stdout: output, hiddenRunFailure: 'x' } } : {}),
+        },
+      ];
+    };
+    const opens = (n) =>
+      tool(
+        'mcp__piyapi__read_skill',
+        { skill: 'notes', task: 'zqtask' },
+        `# notes\n\n1. Do it (skill use ${USE(n)})`
+      );
+    const jest = (failed) =>
+      tool(
+        'Bash',
+        { command: 'npx jest 2>&1 | tail -3' },
+        failed ? 'Test Suites: 1 failed, 1 total' : 'Test Suites: 2 passed, 2 total'
+      );
+    const commit = tool('Bash', { command: 'git commit -m "x"' }, '[main 4f0c1d2] x');
+    const { usesIn } = require(path.join(__dirname, '..', 'hooks', 'piyapi-hook.cjs'));
+    const told = (...entries) => Object.fromEntries(usesIn(entries.flat()));
+    // The last run of each check counts, and one that still fails counts most.
+    assert.deepStrictEqual(told(user('a'), opens(1), jest(true), jest(false)), {
+      [USE(1)]: 'passed',
+    });
+    assert.deepStrictEqual(
+      told(user('a'), opens(1), jest(true), tool('Bash', { command: 'npx tsc' }, '')),
+      { [USE(1)]: 'failed' }
+    );
+    assert.deepStrictEqual(
+      told(user('a'), opens(1), tool('Bash', { command: 'npm test | tail' }, 'x', { hidden: 1 })),
+      { [USE(1)]: 'failed' }
+    );
+    // What ran before it, a commit, the next turn and a turn marked #nosave say nothing.
+    assert.deepStrictEqual(told(user('a'), jest(false), opens(1), commit), {});
+    assert.deepStrictEqual(told(user('a'), opens(1), user('b'), jest(false)), {});
+    assert.deepStrictEqual(told(user('a #nosave'), opens(1), jest(false)), {});
+    // Only what read_skill itself wrote names a use.
+    assert.deepStrictEqual(
+      told(user('a'), tool('Bash', { command: 'cat x' }, `(skill use ${USE(1)})`), jest(false)),
+      {}
+    );
+    const sid = crypto.randomUUID();
+    const file = path.join(TMP, `${sid}.jsonl`);
+    const first = [user('a'), opens(1), jest(false), assistant([{ type: 'text', text: 'Done' }])];
+    const results = () => requests.filter((q) => q.url.startsWith('/api/v1/skills/uses/'));
+    const stopped = async (entries) => {
+      clear();
+      writeTranscript(file, entries.flat());
+      const out = await runHook(['capture', '--flush'], {
+        ...stop,
+        session_id: sid,
+        transcript_path: file,
+      });
+      assert.strictEqual(out.code, 0);
+      return results().map((q) => [q.url.split('/').slice(-2)[0], q.body]);
+    };
+    assert.deepStrictEqual(await stopped(first), [
+      [USE(1), { result: 'passed', shown_by: 'check' }],
+    ]);
+    const second = [user('b'), opens(2), jest(true), assistant([{ type: 'text', text: 'No' }])];
+    assert.deepStrictEqual(await stopped([...first, ...second]), [
+      [USE(2), { result: 'failed', shown_by: 'check' }],
+    ]);
+    assert.deepStrictEqual(await stopped([...first, ...second]), []);
+  }
   console.log('  [PASS]');
 
   console.log('Test 7: 207 truncated: the rest is sent from next_message_index');

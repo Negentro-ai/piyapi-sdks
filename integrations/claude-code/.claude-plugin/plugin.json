@@ -1,6 +1,6 @@
 {
   "name": "piyapi-memory",
-  "version": "2.7.0",
+  "version": "2.8.0",
   "description": "Long-term memory for Claude Code through PiyAPI: recall decisions, preferences and project facts across sessions, and save new ones.",
   "author": {
     "name": "PiyAPI",
@@ -40,7 +40,14 @@
     "capture_tools": {
       "type": "boolean",
       "title": "Include tool calls",
-      "description": "Also save tool calls (first 200 characters) and tool results (first 500 characters).",
+      "description": "Also save tool calls (first 200 characters) and tool results (500 characters from their start and end).",
+      "default": false,
+      "required": false
+    },
+    "capture_checks": {
+      "type": "boolean",
+      "title": "Keep proof of checks",
+      "description": "Save one line for each test run, build, lint, commit or deploy: the command without its arguments, whether it passed, failed or does not show it, and the line of its output that says so (secrets redacted). A skill drafted from a session is judged by it.",
       "default": false,
       "required": false
     },

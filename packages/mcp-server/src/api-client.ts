@@ -132,6 +132,7 @@ export const ROUTE_TIMEOUTS: Record<string, number> = {
   '/ask': 90_000, // Multi-tier RAG + cross-encoder + LLM synthesis
   '/context/retrieve': 60_000, // Context packing & hybrid retrieval
   '/search/fuzzy': 45_000, // Trigram scan over large corpus
+  '/skills/propose': 120_000, // A model reads a session
   '/graph/clusters': 60_000, // Community detection algorithm
   '/export': 120_000, // GDPR / memory database dump
   '/memories/batch': 60_000, // Batch ingestion with embedding pipeline
