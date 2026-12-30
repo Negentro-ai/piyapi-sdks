@@ -33,6 +33,11 @@ export interface CheckOptions {
   useJudge?: boolean;
   /** Also return shortlisted conflicts the judge has not confirmed (server default true). */
   includeShortlisted?: boolean;
+  /**
+   * Also return up to this many (0-5) of the nearest current memories that no test flagged, in `related`, for your own
+   * model to compare. Older servers ignore it.
+   */
+  relatedLimit?: number;
   /** Who would write the statement (server default 'user'). An agent's statement never retires a user's fact. */
   writerType?: CheckWriterType;
   /** Only this end user's memories, in a namespace shared by end users (default: the client's endUserId). */
@@ -77,13 +82,32 @@ export interface CheckConflict {
   similarity: number;
 }
 
+/** A stored memory close to the statement that no test flagged. */
+export interface CheckRelated {
+  memory_id: string;
+  /** Of a long memory, the passage closest to the statement (at most 600 characters). */
+  text: string;
+  /** True when `text` is only a part: read the whole memory before you change it. */
+  text_cut?: boolean;
+  date: string | null;
+  writer_type: CheckWriterType;
+  similarity: number;
+}
+
 /** The answer of POST /api/v1/check (docs/openapi.yaml CheckResponse). */
 export interface CheckResponse {
   statement: string;
   namespace: string | null;
+  /** True for possible conflicts too; to act without asking anyone, use `confirmed_count`. */
   has_conflicts: boolean;
   conflict_count: number;
+  /** Graded `explicit` or `judged` (absent from older servers). */
+  confirmed_count?: number;
+  /** Graded `shortlisted`; many of these are no conflict at all (absent from older servers). */
+  possible_count?: number;
   conflicts: CheckConflict[];
+  /** With `relatedLimit`: the nearest current memories no test flagged; they may be unaffected. */
+  related?: CheckRelated[];
   /** This request's id: the request log records the memories it served under it. */
   receipt_id: string | null;
   judge: 'on' | 'off' | 'not_configured';

@@ -92,6 +92,17 @@ describe('SDK retries', () => {
     expect(header(calls[1].init, 'Idempotency-Key')).toBe(key);
   });
 
+  it('resends an edit with the same Idempotency-Key', async () => {
+    const calls = mockFetch(
+      { status: 502, body: { error: 'BAD_GATEWAY', message: 'x' } },
+      { status: 200, body: { memory: { id: 'm1' } } }
+    );
+    expect((await client().memories.update('m1', { content: 'hello' })).id).toBe('m1');
+    const key = header(calls[0].init, 'Idempotency-Key');
+    expect(key).toBeTruthy();
+    expect(header(calls[1].init, 'Idempotency-Key')).toBe(key);
+  });
+
   it('returns a long Retry-After to the caller instead of sleeping', async () => {
     const calls = mockFetch({
       status: 429,

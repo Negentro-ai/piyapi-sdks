@@ -48,7 +48,7 @@ const client = new PiyAPIClient({
   // Your API key. When left out, the client reads PIYAPI_API_KEY from the environment (Node).
   apiKey: 'sk_live_your_api_key',
 
-  // Optional: Custom base URL (defaults to https://api.piyapi.cloud).
+  // Optional: Custom base URL (defaults to PIYAPI_BASE_URL from the environment in Node, else https://api.piyapi.cloud).
   // Trailing slashes and a trailing /api/v1 are removed, so the spec's server URL works as is.
   baseUrl: 'https://api.piyapi.cloud',
 
@@ -329,6 +329,16 @@ const preview = await client.forgetMemories({ namespace: 'ops', ref: shipment })
 if (preview.confirm_token) await client.confirmForget(preview.confirm_token);
 ```
 
+A forget or a delete is soft: nothing shows the memory any more, and its text is kept until the server purges it. To
+erase for good (no undo; servers from the release after 26 December 2026):
+
+```typescript
+await client.eraseMemories({ memoryIds: ['…'] });
+// Everything a namespace held when the person asked; memories another device first saved since stay.
+const before = new Date();
+while ((await client.eraseMemories({ namespace: 'personal', before })).more);
+```
+
 ## Forget something in a person's own words
 
 "Please forget my landlord's phone number": the number is one line of a longer message, and may stand in several.
@@ -507,6 +517,40 @@ for (const c of res.conflicts) {
 - A model-free check is a read and is resent after a 5xx or a timeout; a judged check is not, so the judge is never
   asked twice. The MCP tool `check_before_acting` calls the same route.
 
+## Skills: procedures an agent learned
+
+A skill is a procedure learned from a finished agent session. Agents propose it; the account owner approves it in the
+dashboard, and only then is it served (servers from 2026-12-29).
+
+```typescript
+const { skills } = await client.proposeSkills({ namespace: 'repo.app', session_id: sessionId });
+await client.addSkillTest(skills[0].id, {
+  kind: 'fix',
+  task: 'Deploy to production',
+  expected: 'ask',
+  match: 'contains',
+});
+
+// Once approved: work one agent can hand to the next by the id of the task.
+const task = await client.createSkillTask(skills[0].id, {
+  request: 'Deploy build 41',
+  subject: 'staging',
+});
+const { attempt, skill_md } = await client.startSkillTaskAttempt(task.id);
+await client.reportSkillTaskAttempt(task.id, {
+  attempt,
+  status: 'succeeded',
+  subject: 'staging',
+  result: 'Build 41 is up',
+});
+```
+
+- A change whose answer was lost is sent again with the same `Idempotency-Key` and happens once. `runSkillTests` and
+  `reopenSkillTask` are sent once.
+- `approveSkill`, `deleteSkillTest`, `reopenSkillTask` and switching suggestions on need the owner's signed-in session:
+  with an API key they are a 403.
+- Every rule and error: the "Skills" section of the API reference manual.
+
 ## Documents
 
 ### Upload a Document
@@ -570,6 +614,40 @@ console.log(file?.notes); // what the file left open, for example its date
 
 Also `client.media.get`, `list`, `transcript` (with `screens`, the text a video showed), `picture(id, { at_ms })` (what
 a video showed at that moment), `readAgain`, `playback`, `renameSpeaker` and `delete` (see `docs/MEDIA.md`).
+
+## Webhooks: receive an event
+
+`readWebhook` checks the signature of a request PiyAPI sent you and returns the event, typed. It throws a
+`WebhookSignatureError` when the request is not signed with your secret, or was signed more than five minutes ago.
+
+```typescript
+import express from 'express';
+import { readWebhook, WebhookSignatureError } from '@piyapi/sdk';
+
+const app = express();
+
+// The signature is over the bytes, so this route needs the raw body, not express.json().
+app.post('/webhooks/piyapi', express.raw({ type: 'application/json' }), async (req, res) => {
+  try {
+    const event = await readWebhook(
+      req.body,
+      req.headers['x-webhook-signature'],
+      process.env.PIYAPI_WEBHOOK_SECRET!
+    );
+    if (event.type === 'document.processed') {
+      console.log(event.data.documentId, event.data.status);
+    }
+    res.sendStatus(200);
+  } catch (error) {
+    res.sendStatus(error instanceof WebhookSignatureError ? 401 : 500);
+  }
+});
+```
+
+In a fetch-style handler (Next.js, Hono, Workers) pass `await request.text()` and
+`request.headers.get('x-webhook-signature')`. `event.id` is the same on every attempt to deliver an event: use it to
+drop duplicates. A memory event carries ids and never the text. It needs Node 20 or later, Bun, Deno or an edge runtime.
+Every event and its fields: `docs/WEBHOOKS.md`.
 
 ## Usage Analytics
 
@@ -646,6 +724,63 @@ two halves, for a loop that makes its own call. Works the same with `askStream` 
 When to use it: requests that depend on things they do not say. In our test (22 Dec 2026, 116 agent tasks, four runs each
 way, a small free model as agent and judge) it brought in facts the request alone did not, but the agent passed only about 2 to 3
 more of the 58 hardest tasks, within chance, for about 25% more input tokens. Try it on your own tasks before you keep it.
+
+## Search again
+
+One search is often not enough: the note uses other words than the question, or one note names the person and another
+holds the fact, or the question asks for a count. Let your own model read what was found and look again before it answers:
+
+```ts
+import { searchAgain, searchMemoryTool } from '@piyapi/sdk';
+
+const reader = await searchAgain(client, question, { namespace });
+const messages = [{ role: 'user', content: reader.message }];
+for (;;) {
+  const reply = await anthropic.messages.create({
+    model: 'claude-haiku-5-5', // thinking is on unless you switch it off: leave it on
+    max_tokens: 3000,
+    system: reader.instructions,
+    tools: [searchMemoryTool],
+    messages,
+  });
+  const calls = reply.content.filter((block) => block.type === 'tool_use');
+  if (calls.length === 0) break; // the answer is in reply.content
+  messages.push({ role: 'assistant', content: reply.content });
+  messages.push({
+    role: 'user',
+    content: await Promise.all(
+      calls.map(async (call) => ({
+        type: 'tool_result',
+        tool_use_id: call.id,
+        content: await reader.search(call.input),
+      }))
+    ),
+  });
+}
+```
+
+`searchMemoryFunction` is the same tool for the OpenAI Chat Completions API. After four searches (`maxSearches`) the tool
+says that there are no more. Notes come with their date and time, and with the words an edit put in and when, so the model
+can tell which of two is the later one; `noteList(results)` gives the same list for a prompt of your own, and
+`noteLabel(result)` the date of one note. To end earlier, set `maxSearches` lower rather than taking the tool away
+(`tool_choice: none`): in our test the model then sometimes returned an empty reply.
+
+What to expect. In our test (28 Dec 2026, 160 questions with an answer and 20 without, over two sets of 170 short notes that nobody
+had tuned on; Claude Haiku 5.5 answered and judged):
+
+|                                  | Right of 160 | "I don't know" when right, of 20 | Tokens read per question |
+| -------------------------------- | ------------ | -------------------------------- | ------------------------ |
+| `ask`, thinking off              | 117          | 19                               | 6,262                    |
+| `ask`, thinking on               | 134          | 20                               | 6,263                    |
+| `searchAgain`                    | 152          | 20                               | 12,933                   |
+| `searchAgain`, `start: 'search'` | 152          | 20                               | 8,443                    |
+
+- More than half of the questions needed no further search and cost one model call.
+- After this test we fixed how the helper knows what your model has already seen. On 406 other questions, which we had used while
+  building it, the fixed version had 386 right in both forms, against 344 for `ask` with thinking on.
+- A question that the memories cannot answer is the dear one: the model uses all four searches.
+- `start: 'search'` leaves out what `ask` adds, such as your users' standing rules.
+- Not shown to help on long chat histories: there the gain over thinking alone was within chance.
 
 ## Search wide, read few
 

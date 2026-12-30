@@ -88,6 +88,20 @@ describe('D13: identity and packaging', () => {
     expect(header(calls[0].init, 'Authorization')).toBe('Bearer sk_test_explicit');
   });
 
+  it('falls back to PIYAPI_BASE_URL when baseUrl is omitted; an explicit one wins', async () => {
+    vi.stubEnv('PIYAPI_BASE_URL', 'http://localhost:8000/api/v1/');
+    const calls = mockFetch();
+    await new PiyAPIClient({ apiKey: 'sk_test_1' }).memories.list();
+    await new PiyAPIClient({ apiKey: 'sk_test_1', baseUrl: 'http://other' }).memories.list();
+    vi.stubEnv('PIYAPI_BASE_URL', ' ');
+    await new PiyAPIClient({ apiKey: 'sk_test_1', baseUrl: '' }).memories.list();
+    expect(calls.map((c) => new URL(c.url).origin)).toEqual([
+      'http://localhost:8000',
+      'http://other',
+      'https://api.piyapi.cloud',
+    ]);
+  });
+
   it('throws without apiKey and without PIYAPI_API_KEY', () => {
     vi.stubEnv('PIYAPI_API_KEY', '');
     expect(() => new PiyAPIClient({})).toThrow(/PIYAPI_API_KEY/);

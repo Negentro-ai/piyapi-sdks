@@ -13,6 +13,7 @@ import {
   type PiyapiSource,
 } from './client';
 import { cleanSearches, MAX_ALSO_SEARCH } from './searches';
+import { withUserWords } from './userWords';
 
 /** Options of `piyapiTools`. */
 export interface PiyapiToolsOptions extends PiyapiClientOptions {
@@ -187,22 +188,8 @@ const saveMemoryModelSchema = jsonSchema<SaveMemoryInput>(
   }
 );
 
-/** Longest part of `userSaid` that is kept. */
-const MAX_USER_SAID = 2000;
-
-/** The note with the user's own words after it, unless one of the two already holds the other: then the longer alone. */
-function withUserWords(content: string, userSaid = ''): string {
-  // Cut by code points: half of an emoji is no valid text.
-  const said = Array.from(userSaid.trim().slice(0, MAX_USER_SAID * 2))
-    .slice(0, MAX_USER_SAID)
-    .join('')
-    .trim();
-  const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
-  if (!said || flat(content).includes(flat(said))) {
-    return content;
-  }
-  return flat(said).includes(flat(content)) ? said : `${content}\n\n${said}`;
-}
+/** Longest text a memory can hold. */
+const MAX_CONTENT_CHARS = 250_000;
 
 /**
  * Memory tools for agents that decide themselves when to read and write: `searchMemories` and `saveMemory`.
@@ -268,7 +255,7 @@ export function piyapiTools(options: PiyapiToolsOptions = {}): PiyapiTools {
       const { content, userSaid } = saveMemoryInputSchema.parse(input);
       const res = await client.post<{ id?: unknown; memory?: { id?: unknown } }>(
         '/api/v1/memories',
-        { content: withUserWords(content, userSaid), namespace },
+        { content: withUserWords(content, userSaid, MAX_CONTENT_CHARS), namespace },
         { timeoutMs: client.writeTimeoutMs, signal: abortSignal }
       );
       const id = res.id ?? res.memory?.id;

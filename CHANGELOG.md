@@ -2,6 +2,29 @@
 
 Every published version of the PiyAPI client libraries, newest first. Dates are publication dates on npm or PyPI.
 
+## 30 December 2026: your model can search again, webhooks in one call, and skills from code
+
+| Package | Version |
+| --- | --- |
+| `@piyapi/sdk` | 1.5.0 |
+| `@piyapi/ai-sdk` | 0.3.0 |
+
+- **When you upgrade:**
+  - `formatForLLM` gives an empty text when nothing was found. It was a header with zeros before, which then stood in
+    your prompt. The server changed this on 30 December, so it holds for older versions of the SDK too.
+  - The SDK reads the server's address from `PIYAPI_BASE_URL` when you pass none (Node). If that variable is set where
+    your code runs, it now counts.
+- **New in `@piyapi/sdk`:**
+  - `searchAgain` lets your own model read what was found and look again before it answers. In our test it answered 152
+    of 160 questions right, where `ask` with thinking on had 134 (Claude Haiku 5.5 answered and judged).
+  - `readWebhook` checks the signature and the age of a webhook and returns the event with its type.
+  - Search results say when a note is from and which of its words were corrected, and when; `noteList` and `noteLabel`
+    write that for a prompt of your own.
+  - Skills: propose, test and approve procedures an agent learned, and hand a task from one agent to another.
+  - `eraseMemories` deletes chosen memories, or what a namespace held before a moment, for good.
+- **Fixed in `@piyapi/ai-sdk`:** `saveMemory` left out the user's own words when the note held them only as part of a
+  longer word or number ("Use port 80" in "Use port 8080").
+
 ## 30 December 2026: a coding agent can set PiyAPI up by itself, sees your approved skills, and knows when a note was corrected
 
 | Package | Version |

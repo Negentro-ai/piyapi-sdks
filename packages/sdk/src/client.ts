@@ -49,6 +49,7 @@ import type {
   IngestedWindow,
   IngestWindowError,
 } from './types';
+import type { ForgetNotice } from './portability';
 import { PLAN_PRICING } from './types';
 import { PiyAPIError } from './errors';
 
@@ -403,7 +404,11 @@ class MemoryOperations {
    * ```
    */
   async create(input: CreateMemoryInput, options: CallOptions = {}): Promise<Memory> {
-    const response = await this.http.request<{ memory: Memory; replaced?: ReplaceOutcome }>({
+    const response = await this.http.request<{
+      memory: Memory;
+      replaced?: ReplaceOutcome;
+      forget_request?: ForgetNotice;
+    }>({
       method: 'POST',
       path: '/api/v1/memories',
       // The server returns the existing memory for identical content in a namespace, so a create
@@ -414,7 +419,12 @@ class MemoryOperations {
       ...callOptions(options),
     });
     const memory = memoryIn(response, 'The save');
-    return response.replaced ? { ...memory, replaced: response.replaced } : memory;
+    const { replaced, forget_request } = response;
+    return {
+      ...memory,
+      ...(replaced ? { replaced } : {}),
+      ...(forget_request ? { forget_request } : {}),
+    };
   }
 
   /**
@@ -687,6 +697,8 @@ class MemoryOperations {
       method: 'PATCH',
       path: `/api/v1/memories/${id}`,
       body: input,
+      // A resend after a lost answer is answered from the memory, so it cannot undo an edit made in between.
+      headers: { 'Idempotency-Key': newIdempotencyKey() },
       ...callOptions(options),
     });
     return memoryIn(response, 'The update');

@@ -292,11 +292,11 @@ const results = await client.search.semantic(query, {
 
 ```bash
 # .env
-PIYAPI_API_KEY=sk_live_your_key_here   # read by the client when apiKey is left out
+PIYAPI_API_KEY=sk_live_your_key_here        # read by the client when apiKey is left out
+PIYAPI_BASE_URL=https://memory.example.com   # only for a server of your own; read when baseUrl is left out
 ```
 
-The client reads only `PIYAPI_API_KEY`. To point it at another server, pass `baseUrl`
-(for example `baseUrl: process.env.PIYAPI_BASE_URL`).
+The client reads both in Node. In a browser or an edge runtime, pass `apiKey` and `baseUrl` yourself.
 
 ---
 

@@ -2,8 +2,9 @@
  * Memory portability: import (POST /api/v1/import) and forget by filter or query (POST /api/v1/memories/forget).
  * Formats and rules: docs/memory-portability.md in the server repository.
  *
- * Importing the SDK adds five methods to PiyAPIClient: importMemories, forgetMemories and confirmForget (whole memories,
- * by filter or query), findToForget and forgetChosen (what a person asks for in their own words, line by line).
+ * Importing the SDK adds six methods to PiyAPIClient: importMemories, forgetMemories and confirmForget (whole memories,
+ * by filter or query), findToForget and forgetChosen (what a person asks for in their own words, line by line), and
+ * eraseMemories (for good, no undo).
  *
  * @example
  * ```typescript
@@ -108,6 +109,29 @@ export interface ForgetResult {
   failed: Array<{ id: string; reason: string }>;
 }
 
+/** Which memories to erase: chosen ones, or what a namespace held before a moment. */
+export type EraseTarget =
+  | { memoryIds: string[] }
+  | {
+      /** The exact name. */
+      namespace: string;
+      /** An ISO 8601 time with a time zone, or a Date. Memories first saved since stay; one edited since goes too. */
+      before: string | Date;
+    };
+
+export interface EraseResult {
+  erased: true;
+  erased_count: number;
+  /** With memoryIds: the ones not found, such as those erased before. */
+  not_found?: string[];
+  namespace?: string;
+  before?: string;
+  /** Some are left: send the same request again. */
+  more: boolean;
+  /** Export files deleted with them; null when they could not be. */
+  exports_deleted: number | null;
+}
+
 /** One message that may state what a request names, as numbered lines. */
 export interface ForgetPageItem {
   id: string;
@@ -137,6 +161,26 @@ export interface ForgetPage {
   /** Covers every message shown so far: pageToken of the next page, first argument of forgetChosen. Null: none shown. */
   confirm_token: string | null;
   expires_at: string | null;
+}
+
+/**
+ * `memory.forget_request` on create: the saved text reads like a request to forget something, and the save removed nothing.
+ * found: `items` may be meant. Show them, then `forgetChosen(confirm_token, [{ id }])`; more: `findToForget` with
+ * `request` and `pageToken: confirm_token`. none_found: no stored message was found. everything: all of it, no one topic.
+ * not_searched: nobody looked (a key that may not read, a slow search): call `findToForget` with the person's words.
+ */
+export interface ForgetNotice {
+  status: 'found' | 'none_found' | 'everything' | 'not_searched';
+  /** The words that ask. Absent when a create is answered again for its Idempotency-Key. */
+  request?: string;
+  read_as?: ForgetPage['read_as'];
+  thing?: string | null;
+  items?: ForgetPageItem[];
+  more?: boolean;
+  confirm_token?: string;
+  expires_at?: string;
+  /** What to do next, in words. */
+  next: string;
 }
 
 /** What goes from one message: its marked lines (the id alone), other lines, only some words, or all of it. */
@@ -188,6 +232,12 @@ declare module './client' {
     forgetMemories(filters: ForgetFilters): Promise<ForgetPreview>;
     /** Delete exactly what a preview matched, using its confirm token. */
     confirmForget(confirmToken: string, options?: CallOptions): Promise<ForgetResult>;
+    /**
+     * Erase memories for good, deleted before or not (POST /api/v1/memories/erase). There is no undo; a forget or a
+     * delete can be restored until the server purges it. Repeat the call while the answer says `more`. Servers from the
+     * release after 26 Dec 2026; an older one answers 404 and erases nothing.
+     */
+    eraseMemories(target: EraseTarget, options?: CallOptions): Promise<EraseResult>;
     /**
      * The messages that may state what a person asks to forget, five at a time, whole, the lines that would go marked.
      * Changes nothing. A scoped key needs memory:read and memory:delete. Server 2026-12-26+.
@@ -268,6 +318,28 @@ PiyAPIClient.prototype.confirmForget = function (
     method: 'POST',
     path: '/api/v1/memories/forget',
     body: { confirm_token: confirmToken, dry_run: false },
+    replaySafe: true,
+    ...pass(options),
+  });
+};
+
+PiyAPIClient.prototype.eraseMemories = function (
+  this: PiyAPIClient,
+  target: EraseTarget,
+  options?: CallOptions
+) {
+  const body =
+    'memoryIds' in target
+      ? { memory_ids: target.memoryIds }
+      : {
+          namespace: target.namespace,
+          before: target.before instanceof Date ? target.before.toISOString() : target.before,
+        };
+  // Sending it twice is harmless: the second run finds nothing left.
+  return httpOf(this).request<EraseResult>({
+    method: 'POST',
+    path: '/api/v1/memories/erase',
+    body,
     replaySafe: true,
     ...pass(options),
   });

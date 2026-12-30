@@ -4,6 +4,7 @@
  * Type definitions for all SDK operations
  */
 import type { AskSourceMedia, CitationMedia, MediaCitation } from './media';
+import type { ForgetNotice } from './portability';
 
 // ============================================================================
 // Configuration Types
@@ -20,8 +21,9 @@ export interface PiyAPIClientConfig {
   apiKey?: string;
 
   /**
-   * Base URL for the API (defaults to https://api.piyapi.cloud). Trailing slashes and a trailing `/api/v1` are
-   * removed, so `https://api.piyapi.cloud/api/v1/` works too.
+   * Base URL for the API. When omitted, the client reads the PIYAPI_BASE_URL environment variable (Node), as the
+   * Python SDK does; with neither, https://api.piyapi.cloud. Trailing slashes and a trailing `/api/v1` are removed, so
+   * `https://api.piyapi.cloud/api/v1/` works too.
    */
   baseUrl?: string;
 
@@ -169,6 +171,12 @@ export interface Memory {
 
   /** On `memories.create()` with `replaces`: what the write marked replaced. Absent otherwise. */
   replaced?: ReplaceOutcome;
+  /**
+   * On `memories.create()`, when the text reads like a request to forget something ("please forget my old address") and
+   * the save removed nothing itself: the messages that may be meant. Absent otherwise, and from servers before
+   * 28 December 2026.
+   */
+  forget_request?: ForgetNotice;
 }
 
 /**
@@ -771,6 +779,26 @@ export interface SearchResult {
   /** Similarity score (0-1) */
   similarity: number;
 
+  /**
+   * When the memory is from, as `ask` dates it: its own date, else when it was saved (servers from 2026-12-29). A bare
+   * date when the hour is not known. `memory.event_time` is empty for a note that was just saved.
+   */
+  noted_at?: string;
+  /**
+   * When a file or document that states no date was saved, in place of `noted_at`: when it was written is not known
+   * (servers from 2026-12-30)
+   */
+  saved_at?: string;
+
+  /** When an edit put in all of the memory's words after that; read it as of this time (servers from 2026-12-29) */
+  edited_at?: string;
+
+  /**
+   * The words edits put in, when they are not all: a fact stated with them counts from their time, the other facts of
+   * the memory from `noted_at` (servers from 2026-12-30). A long run of words is given by its two ends
+   */
+  edited_parts?: Array<{ text: string; edited_at: string }>;
+
   /** The text is cut to the parts that match (`maxTokens`); `memories.get(id)` has all of it */
   truncated?: boolean;
 
@@ -796,6 +824,26 @@ export interface HybridSearchResult {
 
   /** Combined hybrid score (0-1) */
   hybridScore: number;
+
+  /**
+   * When the memory is from, as `ask` dates it: its own date, else when it was saved (servers from 2026-12-29). A bare
+   * date when the hour is not known. `memory.event_time` is empty for a note that was just saved.
+   */
+  noted_at?: string;
+  /**
+   * When a file or document that states no date was saved, in place of `noted_at`: when it was written is not known
+   * (servers from 2026-12-30)
+   */
+  saved_at?: string;
+
+  /** When an edit put in all of the memory's words after that; read it as of this time (servers from 2026-12-29) */
+  edited_at?: string;
+
+  /**
+   * The words edits put in, when they are not all: a fact stated with them counts from their time, the other facts of
+   * the memory from `noted_at` (servers from 2026-12-30). A long run of words is given by its two ends
+   */
+  edited_parts?: Array<{ text: string; edited_at: string }>;
 
   /** The text is cut to the parts that match (`maxTokens`); `memories.get(id)` has all of it */
   truncated?: boolean;
@@ -1331,6 +1379,11 @@ export interface AskOptions {
    * server's default (ASK_ESCALATION). Not for streamed answers or your own provider key.
    */
   escalate?: boolean;
+  /**
+   * Answers: how hard the answering model may think first (Claude, OpenAI's reasoning models and Gemini, on their own
+   * hosts). Worth it with `contextMode: 'deep'`. Servers from the release after 28 Dec 2026; older ones ignore it.
+   */
+  reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   /**
    * 'agent': the context is for a model that will act for the user (send, post, schedule, edit) with its own
    * model. Implies a context-only lean request; retrieval goes deeper, `systemPrompt` is an agent prompt (apply the
@@ -1878,6 +1931,26 @@ export interface FuzzySearchResult {
   };
   /** Trigram similarity score (0-1) */
   fuzzy_score: number;
+
+  /**
+   * When the memory is from, as `ask` dates it: its own date, else when it was saved (servers from 2026-12-29). A bare
+   * date when the hour is not known. `memory.event_time` is empty for a note that was just saved.
+   */
+  noted_at?: string;
+  /**
+   * When a file or document that states no date was saved, in place of `noted_at`: when it was written is not known
+   * (servers from 2026-12-30)
+   */
+  saved_at?: string;
+
+  /** When an edit put in all of the memory's words after that; read it as of this time (servers from 2026-12-29) */
+  edited_at?: string;
+
+  /**
+   * The words edits put in, when they are not all: a fact stated with them counts from their time, the other facts of
+   * the memory from `noted_at` (servers from 2026-12-30). A long run of words is given by its two ends
+   */
+  edited_parts?: Array<{ text: string; edited_at: string }>;
 
   /** Set when the memory is a recording window or an image: asset, times, speakers, playback path */
   media?: AskSourceMedia;

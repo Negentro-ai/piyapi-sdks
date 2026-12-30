@@ -65,21 +65,25 @@ export function normalizeBaseUrl(baseUrl: string | undefined): string {
 }
 
 /**
+ * A setting from the environment (Node only; undefined elsewhere, and for a blank one).
+ * @param name The variable's name
+ */
+function fromEnvironment(name: string): string | undefined {
+  try {
+    const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
+      ?.env;
+    return env?.[name]?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * The configured API key, else PIYAPI_API_KEY from the environment (Node only; undefined elsewhere).
  * @param config The client configuration
  */
 export function resolveApiKey(config: Pick<PiyAPIClientConfig, 'apiKey'>): string | undefined {
-  if (config.apiKey) {
-    return config.apiKey;
-  }
-  try {
-    const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
-      ?.env;
-    const key = env?.PIYAPI_API_KEY?.trim();
-    return key ? key : undefined;
-  } catch {
-    return undefined;
-  }
+  return config.apiKey || fromEnvironment('PIYAPI_API_KEY');
 }
 
 /** True in a browser, where User-Agent cannot be set and an unlisted custom header fails the CORS preflight. */
@@ -183,7 +187,7 @@ export class HttpClient {
 
   constructor(config: PiyAPIClientConfig) {
     this.apiKey = resolveApiKey(config) ?? '';
-    this.baseUrl = normalizeBaseUrl(config.baseUrl);
+    this.baseUrl = normalizeBaseUrl(config.baseUrl?.trim() || fromEnvironment('PIYAPI_BASE_URL'));
     this.timeout = config.timeout || 30000;
     this.maxRetries = config.maxRetries ?? 3;
     this.retryDelay = config.retryDelay || 1000;

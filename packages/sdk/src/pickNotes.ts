@@ -15,6 +15,7 @@
  * The SDK never calls a model itself: `complete` is your call, with your key. When it fails, you get the first results
  * in the search's order.
  */
+import { noteLabel, type DatedResult } from './noteLabel';
 
 /** Characters of a note the picking model sees. */
 const SHOWN_CHARS = 300;
@@ -24,8 +25,20 @@ const DEFAULT_KEEP = 10;
 
 /** What a result must have; `client.search.hybrid` and `client.search.semantic` results do. */
 export interface PickableResult {
-  memory: { content: string; event_time?: string | null };
+  memory: DatedResult['memory'] & { content: string };
+  noted_at?: string;
+  saved_at?: string;
+  edited_at?: string;
+  edited_parts?: Array<{ text: string; edited_at: string }>;
 }
+
+/** The date of a note and when it was last edited; which words is for the one who answers. */
+const pickLabel = (result: PickableResult): string =>
+  noteLabel({
+    ...result,
+    edited_at: result.edited_at ?? result.edited_parts?.[result.edited_parts.length - 1]?.edited_at,
+    edited_parts: undefined,
+  });
 
 /**
  * The prompt for your model: the question and the start of each note, numbered from 1.
@@ -41,8 +54,8 @@ export function pickPrompt(
   const notes = results
     .slice(0, MAX_SHOWN)
     .map(
-      ({ memory }, i) =>
-        `${i + 1}. ${`[${(memory.event_time ?? '').slice(0, 10)}] ${memory.content}`
+      (result, i) =>
+        `${i + 1}. ${`[${pickLabel(result)}] ${result.memory.content}`
           .slice(0, SHOWN_CHARS)
           .replace(/[\uD800-\uDBFF]$/, '')}` // half of a character cut in two
     )

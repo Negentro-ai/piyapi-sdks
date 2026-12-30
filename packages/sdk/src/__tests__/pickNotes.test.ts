@@ -12,8 +12,8 @@ describe('pickNotes', () => {
     const long = [{ memory: { content: `${'x'.repeat(297)}tail`, event_time: null } }];
     const prompt = pickPrompt('Where is {the} $& key?', [...results(60)]);
     expect(prompt).toContain('Question: Where is {the} $& key?');
-    expect(prompt).toContain('\n1. [2026-07-05] note 1\n');
-    expect(prompt).toContain('\n50. [2026-07-05] note 50\n');
+    expect(prompt).toContain('\n1. [2026-07-05 10:00 UTC] note 1\n');
+    expect(prompt).toContain('\n50. [2026-07-05 10:00 UTC] note 50\n');
     expect(prompt).not.toContain('51.');
     expect(pickPrompt('q', long)).not.toContain('tail');
     // The cut falls inside the emoji when it stands at the limit: no half character is left.
@@ -24,7 +24,7 @@ describe('pickNotes', () => {
   it('takes the results of client.search.hybrid as they are, dates included', () => {
     const memory = { content: 'spare key', event_time: '2026-07-05T10:00:00.000Z' };
     const hit = { memory, semanticScore: 1, keywordScore: 0, hybridScore: 1 } as HybridSearchResult;
-    expect(pickPrompt('q', [hit])).toContain('1. [2026-07-05] spare key');
+    expect(pickPrompt('q', [hit])).toContain('1. [2026-07-05 10:00 UTC] spare key');
   });
 
   it('puts the picks first and fills up in the order of the search', () => {

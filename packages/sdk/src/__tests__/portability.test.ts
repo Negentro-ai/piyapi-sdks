@@ -85,6 +85,21 @@ describe('portability', () => {
     expect(sent(calls[0])).toEqual({ confirm_token: 'tok.sig', dry_run: false });
   });
 
+  it('eraseMemories sends ids, or a namespace and a moment', async () => {
+    const calls = mockFetch({ erased: true, erased_count: 1, more: false, exports_deleted: 0 });
+    await client().eraseMemories({ memoryIds: ['a', 'b'] });
+    expect(calls[0].url).toBe(`${baseUrl}/api/v1/memories/erase`);
+    expect(calls[0].init.method).toBe('POST');
+    expect(sent(calls[0])).toEqual({ memory_ids: ['a', 'b'] });
+    const before = new Date(Date.UTC(2026, 11, 26, 10));
+    await client().eraseMemories({ namespace: 'personal', before });
+    await client().eraseMemories({ namespace: 'personal', before: '2026-12-26T15:30:00+05:30' });
+    expect(calls.slice(1).map(sent)).toEqual([
+      { namespace: 'personal', before: '2026-12-26T10:00:00.000Z' },
+      { namespace: 'personal', before: '2026-12-26T15:30:00+05:30' },
+    ]);
+  });
+
   it('findToForget sends the words of the person, and carries a page on', async () => {
     const calls = mockFetch({ dry_run: true, items: [], more: false, confirm_token: null });
     const request = "forget my landlord's phone number";

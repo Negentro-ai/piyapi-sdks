@@ -1,3 +1,6 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
 import {
   convertToModelMessages,
   generateText,
@@ -14,6 +17,10 @@ import { LOW_CONFIDENCE_NOTE, PiyapiError, piyapiTools, VERSION } from '../src';
 import { API_KEY, askAnswer, mockFetch, textResult } from './helpers';
 
 const CONTEXT = '- User lives in Lisbon (2026-10-01)';
+
+/** The rule for a note and the user's words, in this package and in the MCP server (absent in some checkouts). */
+const OWN_SOURCE = fileURLToPath(new URL('../src/userWords.ts', import.meta.url));
+const MCP_SOURCE = fileURLToPath(new URL('../../mcp-server/src/user-words.ts', import.meta.url));
 
 /** Calls a tool's execute directly (the SDK normally does this after validating the model's input). */
 async function exec<I, O>(t: Tool<I, O>, input: unknown): Promise<O> {
@@ -227,6 +234,31 @@ describe('piyapiTools: saveMemory', () => {
     expect(await saved({ content: 'log', userSaid: `${'w'.repeat(1999)}😀tail` })).toBe(
       `log\n\n${'w'.repeat(1999)}😀`
     );
+  });
+
+  // AGT-16: "User is allergic to peanuts." and "I'm allergic to peanuts" were kept as two facts in one memory.
+  it('keeps one text when the note and the words say the same fact', async () => {
+    const { fetch, calls } = mockFetch({ '/api/v1/memories': { id: 'm' } });
+    const { saveMemory } = piyapiTools({ apiKey: API_KEY, fetch });
+    const saved = async (content: string, userSaid: string) => {
+      await exec(saveMemory, { content, userSaid });
+      return (calls.at(-1)?.body as { content: string }).content;
+    };
+    const nuts = "I'm allergic to peanuts";
+    expect(await saved('User is allergic to peanuts.', nuts)).toBe(nuts);
+    const fuller = 'The user is allergic to peanuts, and carries an EpiPen.';
+    expect(await saved(fuller, nuts)).toBe(fuller);
+    expect(await saved('User does not eat meat', 'I eat meat')).toBe(
+      'User does not eat meat\n\nI eat meat'
+    );
+  });
+
+  it.skipIf(!existsSync(MCP_SOURCE))('decides as @piyapi/mcp-server does', () => {
+    const code = (file: string) => {
+      const text = readFileSync(file, 'utf8');
+      return text.slice(text.indexOf('/** Longest part'));
+    };
+    expect(code(OWN_SOURCE)).toBe(code(MCP_SOURCE));
   });
 
   it('uses the base URL and the environment key', async () => {

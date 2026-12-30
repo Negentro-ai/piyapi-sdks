@@ -142,18 +142,44 @@ export type {
 } from './namespaceSettings';
 import './namespaceSettings';
 
-// Skills (propose from a session, approve, export): adds proposeSkills, listSkills, getSkill, updateSkill,
-// approveSkill, rejectSkill, archiveSkill, deleteSkill, exportSkills to PiyAPIClient
+// Skills (propose from a session, revise, approve, export): adds proposeSkills, listSkills, getSkill, updateSkill,
+// reviseSkill, approveSkill, rejectSkill, archiveSkill, deleteSkill, exportSkills to PiyAPIClient
 export type {
+  ApproveSkillOptions,
   ListSkillsOptions,
   ProposeSkillsInput,
   ProposeSkillsResult,
   Skill,
+  SkillChange,
   SkillEdit,
   SkillExport,
+  SkillFile,
+  SkillInput,
+  SkillPage,
+  SkillRequestOptions,
   SkillStatus,
+  SkillWriteOptions,
 } from './skills';
 import './skills';
+
+// Working with skills (tests, tasks to hand over, suggestions, outcomes): see skillWork.ts for the methods it adds
+export type {
+  NewSkillTask,
+  NewSkillTest,
+  SkillDetail,
+  SkillOutcome,
+  SkillOutcomes,
+  SkillSuggestion,
+  SkillTask,
+  SkillTaskResult,
+  SkillTest,
+  SkillTestReport,
+  SkillTestRun,
+  SkillTestStanding,
+  SuggestSkillInput,
+  SuggestedSkill,
+} from './skillWork';
+import './skillWork';
 
 // End-user memory controls: short-lived tokens (server) and the end user's client (browser)
 export * from './endUser';
@@ -173,6 +199,17 @@ export type { ActOrExplainInput } from './agentLoop';
 export { parseSearches, searchesPrompt, writeSearches } from './searchesFirst';
 export { applyPicks, pickNotes, pickPrompt } from './pickNotes';
 export type { PickableResult } from './pickNotes';
+export { noteLabel, noteList } from './noteLabel';
+export type { DatedResult } from './noteLabel';
+
+// Search again: your model reads what ask found and may search a few more times before it answers
+export {
+  SEARCH_AGAIN_INSTRUCTIONS,
+  searchAgain,
+  searchMemoryFunction,
+  searchMemoryTool,
+} from './searchAgain';
+export type { SearchAgainClient, SearchAgainOptions, SearchAgainReader } from './searchAgain';
 
 // Constants
 export { PLAN_PRICING } from './types';
@@ -222,7 +259,8 @@ export {
 } from './memoryShell';
 export type { MemoryShellBackend, MemoryShellOptions, MemoryShellResult } from './memoryShell';
 
-// Memory import and forget: adds importMemories, forgetMemories, confirmForget, findToForget, forgetChosen to PiyAPIClient
+// Memory import, forget and erase: adds importMemories, forgetMemories, confirmForget, findToForget, forgetChosen,
+// eraseMemories to PiyAPIClient
 export type {
   ImportOptions,
   ImportItemResult,
@@ -231,8 +269,11 @@ export type {
   ForgetFilters,
   ForgetPreview,
   ForgetResult,
+  EraseTarget,
+  EraseResult,
   ForgetPage,
   ForgetPageItem,
+  ForgetNotice,
   ForgetChoice,
   ForgetChosenResult,
   FindToForgetOptions,
@@ -310,7 +351,18 @@ export type {
   CheckConflict,
   CheckGrade,
   CheckOptions,
+  CheckRelated,
   CheckResponse,
   CheckWriterType,
 } from './check';
 import './check';
+
+// Webhooks your server receives: check the signature and read the event
+export type {
+  WebhookEvent,
+  WebhookEventData,
+  WebhookEventType,
+  WebhookMemory,
+  WebhookQuota,
+} from './webhooks';
+export { WebhookSignatureError, readWebhook } from './webhooks';
