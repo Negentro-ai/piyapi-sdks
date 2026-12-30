@@ -11,7 +11,7 @@ PiyAPI checkout, then sync the mirror.
 | `@piyapi/mcp-server` | npm | 2.7.0 |
 | `@piyapi/ai-sdk` | npm | 0.3.0 |
 | `@piyapi/memory-widget` | npm | 0.1.2 |
-| `piyapi-memory` | PyPI | 0.5.0 |
+| `piyapi-memory` | PyPI | 0.4.0 (0.5.0 is in this repository and waits for the PyPI setup below) |
 | `piyapi-langchain` | PyPI | 0.1.1 |
 | `piyapi-langgraph` | PyPI | 0.1.1 |
 | `piyapi-llamaindex` | PyPI | 0.2.0 |

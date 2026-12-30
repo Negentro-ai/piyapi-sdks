@@ -165,7 +165,7 @@ No option was removed or renamed.
 | Package | Version |
 | --- | --- |
 | `@piyapi/sdk` | 1.3.0 |
-| `piyapi-memory` | 0.5.0 |
+| `piyapi-memory` | 0.5.0 (not on PyPI yet) |
 | `@piyapi/mcp-server` | 2.5.0 |
 | `@piyapi/memory-widget` | 0.1.2 |
 
