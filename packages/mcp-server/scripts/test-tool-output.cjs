@@ -26,7 +26,7 @@ process.env.PIYAPI_BASE_URL = 'http://mock.invalid';
 delete process.env.PIYAPI_MCP_PROFILE;
 delete process.env.PIYAPI_MCP_TOOLS;
 
-const { handleToolCall, TOOLS, BRANCH_TOOLS } = require('../dist/index.js');
+const { handleToolCall, TOOLS, BRANCH_TOOLS, SKILL_TOOLS } = require('../dist/index.js');
 const { RESEARCH_TOOLS } = require('../dist/research-tools.js');
 
 let reply = {};
@@ -316,12 +316,10 @@ async function run() {
     );
     assert.ok(count, 'docs table has a Registered Tool Count row');
     assert.strictEqual(Number(count[1]), TOOLS.length, 'docs tool count = TOOLS.length');
-    // Opt-in: search and fetch (research), and since 21 Dec 2026 the five experimental branch_* tools.
-    assert.strictEqual(
-      Number(count[2]),
-      RESEARCH_TOOLS.length + BRANCH_TOOLS.length,
-      'docs opt-in count = RESEARCH_TOOLS.length + BRANCH_TOOLS.length'
-    );
+    // Opt-in: search and fetch (research), since 21 Dec 2026 the five experimental branch_* tools, since 29 Dec the
+    // skill tools.
+    const optIn = RESEARCH_TOOLS.length + BRANCH_TOOLS.length + SKILL_TOOLS.length;
+    assert.strictEqual(Number(count[2]), optIn, 'docs opt-in count');
     // The full set, or the full set with the branch tools (PIYAPI_MCP_PROFILE=full,branches).
     const totals = [TOOLS.length, TOOLS.length + BRANCH_TOOLS.length];
     const stale = [...doc.matchAll(/\b(\d+) (?:production )?tools\b/gi)]
@@ -336,9 +334,7 @@ async function run() {
       new RegExp(`\\b${TOOLS.length} tools\\b`),
       'package description count'
     );
-    console.log(
-      `  [PASS] version ${pkg.version}, ${TOOLS.length} tools + ${RESEARCH_TOOLS.length + BRANCH_TOOLS.length} opt-in`
-    );
+    console.log(`  [PASS] version ${pkg.version}, ${TOOLS.length} tools + ${optIn} opt-in`);
   }
 
   console.log('\nTest 6: get_memory_context: one plain line when the memories matched only weakly');

@@ -1,7 +1,7 @@
 /**
  * ask_memory when no model wrote the answer (3 Dec 2026, src/degraded.ts): /ask replies 200 with a labelled list of
- * memories in `answer` and degraded: true / degradedReason. The tool puts one descriptive line before the JSON so the
- * host model does not take the list for an answer; a model's answer (even a degraded one) is passed on unchanged.
+ * memories in `answer` and degraded: true / degradedReason. The tool's JSON starts with `answered` and never puts that
+ * list in `answer`; a model's answer (even a degraded one) only gets `answered: true`.
  * Also checks the reason list matches the TypeScript SDK's (packages/sdk/src/degraded.ts).
  * fetch is stubbed: no network. Loads the built ../dist, so run `npm run build` (tsc) first.
  */
@@ -55,19 +55,23 @@ async function run() {
 
   reply = { answer: list, abstained: false, degraded: true, degradedReason: 'model_unavailable' };
   let out = text(await handleToolCall('ask_memory', { query: 'How do I get to work?' }));
+  // One JSON object: a line of text before it broke every program that parsed the result (28 Dec 2026).
+  let { answered, reason, note, answer, matching_memories, ...rest } = JSON.parse(out);
+  assert.strictEqual(answered, false);
+  assert.strictEqual(reason, 'model_unavailable');
   assert.ok(
-    out.startsWith(
+    note.startsWith(
       "Note: PiyAPI's answering model did not answer this question (model_unavailable)."
     ),
     out
   );
-  assert.ok(out.includes('it is not an answer'), out);
-  assert.deepStrictEqual(
-    JSON.parse(out.slice(out.indexOf('\n') + 1)),
-    reply,
-    'the JSON follows unchanged'
-  );
-  console.log('  ok: model_unavailable gets the note, JSON unchanged');
+  assert.ok(note.includes('it is not an answer'), out);
+  assert.ok(out.startsWith('{"answered":false'), 'the reader meets it first');
+  // `answer` held the list until 28 Dec 2026: a program that reads only that field took it for the answer.
+  assert.strictEqual(answer, null);
+  assert.strictEqual(matching_memories, list);
+  assert.deepStrictEqual({ answer: list, ...rest }, reply, 'the other fields are unchanged');
+  console.log('  ok: model_unavailable gets the note, the other fields unchanged');
 
   reply = {
     answer: list,
@@ -84,29 +88,105 @@ async function run() {
   ]) {
     reply = r;
     out = text(await handleToolCall('ask_memory', { query: 'q' }));
-    assert.deepStrictEqual(JSON.parse(out), r, 'a model answer is passed on as it came');
+    assert.deepStrictEqual(JSON.parse(out), { answered: true, ...r }, 'only `answered` is added');
   }
-  console.log('  ok: model answers (also degraded ones) unchanged');
+  reply = { answer: 'The memories do not say.', abstained: true };
+  out = text(await handleToolCall('ask_memory', { query: 'q' }));
+  assert.deepStrictEqual(JSON.parse(out), { answered: false, reason: 'abstained', ...reply });
+  // Two of the server's refusals carry a `reason` sentence of their own; it must not replace ours.
+  reply = {
+    answer: null,
+    abstention: true,
+    abstained: true,
+    reason: 'Insufficient evidence (12%)',
+  };
+  out = JSON.parse(text(await handleToolCall('ask_memory', { query: 'q' })));
+  assert.strictEqual(out.reason, 'abstained');
+  assert.strictEqual(out.detail, 'Insufficient evidence (12%)');
+  // Nothing found because a search failed is an outage, not "you never said it".
+  for (const degradedReason of ['search_leg_failed:keyword', 'decrypt']) {
+    reply = { answer: 'Nothing found.', abstained: true, degraded: true, degradedReason };
+    out = JSON.parse(text(await handleToolCall('ask_memory', { query: 'q' })));
+    assert.strictEqual(out.answered, false);
+    assert.strictEqual(out.reason, degradedReason);
+    assert.ok(/does not show that nothing is stored/.test(out.note), JSON.stringify(out));
+    reply = { userMessage: 'Question: q', sources: [], ...reply };
+    const context = text(await handleToolCall('get_memory_context', { query: 'q' }));
+    assert.ok(/does not show that nothing is stored/.test(context), context);
+    assert.ok(!context.includes('No stored memory matched'), context);
+  }
+  reply = {
+    answer: 'Cut short',
+    abstained: true,
+    degraded: true,
+    degradedReason: 'answer_cut_at_token_limit',
+  };
+  out = JSON.parse(text(await handleToolCall('ask_memory', { query: 'q' })));
+  assert.strictEqual(out.reason, 'abstained', 'the search itself was whole');
+  reply = { answer: '  ', abstained: false };
+  out = JSON.parse(text(await handleToolCall('ask_memory', { query: 'q' })));
+  assert.strictEqual(out.answered, false);
+  assert.strictEqual(out.reason, 'empty_answer');
+  for (const other of [{ success: true }, { answer: null }, { answer: { x: 1 } }]) {
+    reply = other;
+    out = JSON.parse(text(await handleToolCall('ask_memory', { query: 'q' })));
+    assert.deepStrictEqual(out, { answered: false, reason: 'empty_answer', ...other });
+  }
+  console.log('  ok: model answers say answered: true; refusals, outages and empty replies do not');
 
   // No own key (hosted installs, 17 Dec 2026): ask_memory returns the context with a note instead of the 412.
   byokRefusal = true;
   bodies.length = 0;
-  reply = { systemPrompt: 'excerpts', context: '[2026-12-02] I bought a scooter.' };
+  const memory = 'I bought a scooter.';
+  reply = {
+    systemPrompt: 'excerpts',
+    userMessage: `Memories:\n${memory}\nQuestion: How do I get to work?`,
+    context: memory,
+    sources: [
+      { id: 'm1', content: memory },
+      { memoryId: 'm2', content: memory },
+    ],
+    relevance: { top_similarity: 0.5 },
+    abstained: false,
+    abstain: true,
+    abstain_reason: 'LOW_CONFIDENCE_MATCH',
+    latencyMs: 12,
+  };
   out = text(
     await handleToolCall('ask_memory', { query: 'How do I get to work?', namespace: 'ns1' })
   );
+  ({ answered, reason, note, ...rest } = JSON.parse(out));
+  assert.strictEqual(out.split(memory).length - 1, 1, 'each memory is sent once');
+  assert.strictEqual(answered, false);
+  assert.strictEqual(reason, 'own_model_key_required');
   assert.ok(
-    out.startsWith('Note: this PiyAPI account writes answers only with its own model provider key'),
+    note.startsWith(
+      'Note: this PiyAPI account writes answers only with its own model provider key'
+    ),
     out
   );
-  assert.deepStrictEqual(
-    JSON.parse(out.slice(out.indexOf('\n') + 1)),
-    reply,
-    'the context follows unchanged'
+  assert.ok(note.includes('PIYAPI_PROVIDER_KEY'), 'says how to get written answers');
+  const asContext = text(
+    await handleToolCall('get_memory_context', { query: 'How do I get to work?', namespace: 'ns1' })
   );
+  bodies.pop();
+  assert.deepStrictEqual(rest, {
+    answer: null,
+    context: asContext, // the weak-match note included
+    memory_ids: ['m1', 'm2'],
+    abstained: false,
+    abstain: true,
+    abstain_reason: 'LOW_CONFIDENCE_MATCH',
+  });
   assert.strictEqual(bodies.length, 2, 'one refused /ask, one context-only /ask');
   assert.strictEqual(bodies[1].returnContextOnly, true);
   assert.strictEqual(bodies[1].namespace, 'ns1', 'same scope as the question');
+  reply = { hello: 'another website' };
+  await assert.rejects(
+    async () => handleToolCall('ask_memory', { query: 'q' }),
+    /no memory context/,
+    'an answer that is not PiyAPI’s is never returned as memories'
+  );
   byokRefusal = false;
   console.log('  ok: 412 BYOK_NOT_CONFIGURED gives the memory context with a note');
 

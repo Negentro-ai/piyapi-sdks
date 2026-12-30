@@ -5,17 +5,17 @@ Technical Specification, Operational Architecture, and Complete User Manual for 
 > **PiyAPI by Negentro** is the memory layer for AI agents: 84.1% on BEAM-1M with Claude Sonnet 5.5 reading (mem0 reports 70.1% with gpt-5; with gpt-5 reading both systems' contexts on 100 questions, PiyAPI 80 and mem0 75 when the reader has room to finish, 64 and 75 within mem0's 4,096-token budget), 93.6% on LongMemEval-S and 97% fewer tokens than the full history, with every answer [published](https://github.com/Negentro-ai/piyapi-benchmarks).
 > [Start for free](https://piyapi.cloud) · [Docs](https://docs.negentro.tech) · [Benchmarks](https://www.negentro.tech/research)
 
-| Property                     | Value                                            |
-| :--------------------------- | :----------------------------------------------- |
-| Package Name                 | `@piyapi/mcp-server`                             |
-| Specification Version        | `2.6.0`                                          |
-| Protocol Standard            | MCP `2025-11-25`, `2025-06-18`, `2024-11-05`     |
-| Registered Tool Count        | 60 tools (65 with the opt-in `branches` profile) |
-| Connected Resources          | 7 resources and 3 resource templates             |
-| Workflow Prompts             | 6 prompts (7 with the opt-in `branches` profile) |
-| Automated Tests              | 35 test suites, run before every release         |
-| Upstream Production Endpoint | `https://api.piyapi.cloud`                       |
-| License                      | MIT                                              |
+| Property                     | Value                                                              |
+| :--------------------------- | :----------------------------------------------------------------- |
+| Package Name                 | `@piyapi/mcp-server`                                               |
+| Specification Version        | `2.7.0`                                                            |
+| Protocol Standard            | MCP `2025-11-25`, `2025-06-18`, `2024-11-05`                       |
+| Registered Tool Count        | 60 tools (65 with the opt-in `branches` profile, 64 with `skills`) |
+| Connected Resources          | 7 resources and 4 resource templates                               |
+| Workflow Prompts             | 6 prompts (7 with the opt-in `branches` profile)                   |
+| Automated Tests              | 42 test suites, run before every release                           |
+| Upstream Production Endpoint | `https://api.piyapi.cloud`                                         |
+| License                      | MIT                                                                |
 
 ---
 
@@ -102,21 +102,22 @@ To add it to an app's MCP configuration in one step (the installer merges into t
 never replaces an existing `piyapi` entry without `--force`):
 
 ```bash
-npx -y @piyapi/mcp-server install --list
-npx -y @piyapi/mcp-server install cursor --api-key YOUR_PIYAPI_API_KEY
-npx -y @piyapi/mcp-server install codex --dry-run
+npx -y @piyapi/mcp-server@latest install --list
+npx -y @piyapi/mcp-server@latest install cursor --login               # signs you in; or --api-key YOUR_PIYAPI_API_KEY
+npx -y @piyapi/mcp-server@latest install codex --dry-run
 ```
 
 Several apps at once, with one summary of every file and command that will change and one confirmation:
 
 ```bash
-npx -y @piyapi/mcp-server install cursor vscode codex       # the apps you name
-npx -y @piyapi/mcp-server install --detect --dry-run        # every app found on this machine, shown only
-npx -y @piyapi/mcp-server install --detect --yes            # ... and applied without asking
+npx -y @piyapi/mcp-server@latest install cursor vscode codex       # the apps you name
+npx -y @piyapi/mcp-server@latest install --detect --dry-run        # every app found on this machine, shown only
+npx -y @piyapi/mcp-server@latest install --detect --yes            # ... and applied without asking
 ```
 
 - One app works as before: the change is made at once.
-- Two or more apps, or `--detect`, print the plan first and ask once. `--yes` skips the question. Without a terminal
+- Two or more apps, or `--detect`, print the plan first and ask once (Codex and Cursor also ask whether to save
+  conversations, see below). `--yes` skips the question. Without a terminal
   (a script, CI) and without `--yes`, the installer exits with code 2 and writes nothing, instead of waiting for an
   answer.
 - An app that already has a `piyapi` entry is skipped (use `--force` to replace it); the others are still installed,
@@ -127,12 +128,64 @@ npx -y @piyapi/mcp-server install --detect --yes            # ... and applied wi
   `agy`, `gemini`, `kiro-cli`). `~/.gemini` alone does not count as Gemini CLI, because Antigravity creates it too.
   Apps configured by hand (Zed, JetBrains, Continue, Goose, the Copilot coding agent) are listed, not changed.
 
+A coding agent can do all of this for you: give it https://piyapi.cloud/setup.md, or press "Copy agent prompt" on
+https://piyapi.cloud. The commands below say `@latest` because npx may otherwise start an older copy it has kept.
+
+#### Without a key: sign in from the command
+
+```bash
+npx -y @piyapi/mcp-server@latest install cursor --login     # a new key for Cursor, written into its config
+npx -y @piyapi/mcp-server@latest login                      # a new key for an app you are building, written to .env
+```
+
+At a terminal the command shows a link and a code, waits, and goes on once you approve. Run by a coding agent or a
+script (no terminal) it takes two runs of the same command:
+
+1. The first prints the link and the code and ends with exit code 3. The agent shows both to you; you open the link,
+   check that the page shows the same code, and approve.
+2. The same command run again collects the key and finishes. Not approved yet: it waits up to 75 seconds, then ends
+   with exit code 3 again. If it is stopped while it waits, run it again.
+
+The key is never printed. Between the two runs the started sign-in is kept in `~/.piyapi/logins/`, readable by you
+only; the code works for ten minutes. `--wait` does it in one run without a terminal. A server other than the hosted
+one is named with `--base-url` or `PIYAPI_BASE_URL`, and is written next to the key.
+
+Exit codes: 0 done, 1 failed, 2 refused with nothing changed, 3 waiting for a person's approval, 130 stopped at the
+question.
+
+`login` changes one line of the file (`--file .env`, `--name PIYAPI_API_KEY`) and keeps the rest. It refuses, before
+the sign-in, a file git would commit, an example file, a name that frameworks copy into browser code
+(`NEXT_PUBLIC_...`), a file it cannot write, and a variable that already has a value (`--force` replaces it).
+
+#### Memory from a shell: `remember` and `recall`
+
+An app loads a new MCP server only after a restart. Until then, and in scripts:
+
+```bash
+npx -y @piyapi/mcp-server@latest remember "We deploy on Fridays."
+npx -y @piyapi/mcp-server@latest recall "When do we deploy?"
+```
+
+They use `PIYAPI_API_KEY`, else the key a PiyAPI install on this machine uses, or the one in `--file .env`. A
+project's own files are not read unless you name one. `--project` uses the memory of the repository you are in, the
+same one its session hooks use; without it, and without `--namespace`, it is your `default` memory.
+
+#### Saving conversations: only when you say yes
+
+For Codex and Cursor the installer adds session hooks: they load memory at the start of a session. It asks whether
+they should also save your conversations (your prompts and the agent's replies, secrets redacted). Without a terminal
+to ask on, `--yes` included, saving stays off. `--save-conversations` and `--no-save-conversations` answer it ahead,
+and `hooks saving on|off --app codex` changes it later. Hooks installed by an earlier version go on as they were.
+
+A project's own copy of the hooks (`--scope project`, files a team shares through git) saves nothing for a teammate
+who has not said yes on their own computer.
+
 #### Checking an install: `status` (alias `doctor`)
 
 ```bash
-npx -y @piyapi/mcp-server status          # text
-npx -y @piyapi/mcp-server status --json   # one JSON object, for scripts
-npx -y @piyapi/mcp-server doctor --offline
+npx -y @piyapi/mcp-server@latest status          # text
+npx -y @piyapi/mcp-server@latest status --json   # one JSON object, for scripts
+npx -y @piyapi/mcp-server@latest doctor --offline
 ```
 
 It reports:
@@ -170,7 +223,7 @@ No real app config or server is touched. It has not been run against production,
 
 Plugins, extensions, rules and API examples for Claude Code, Claude Desktop, the Claude API, Antigravity, Gemini CLI,
 Codex, the OpenAI APIs, Cursor, VS Code, Windsurf, Zed and others are in the
-[`integrations/` folder](https://github.com/Negentro-ai/piyapi-sdks/tree/main/integrations) of the piyapi-sdks repository. Run `npx -y @piyapi/mcp-server install --list` to see every app the installer supports.
+[`integrations/` folder](https://github.com/Negentro-ai/piyapi-sdks/tree/main/integrations) of the piyapi-sdks repository. Run `npx -y @piyapi/mcp-server@latest install --list` to see every app the installer supports.
 
 ### Option B: Standalone HTTP Daemon (Remote MCP URL)
 
@@ -251,7 +304,9 @@ When running in HTTP/SSE mode:
 | None            | None                         | `PIYAPI_MCP_TOOLS`       | unset                      | Comma-separated tool names to offer; overrides the profile                                                                                                                                                                                                                                                                             |
 | None            | None                         | `PIYAPI_MCP_PURPOSE`     | unset                      | `agent` for hosts that act for the user: every `get_memory_context` call returns the agent context, and the server instructions gain the agent line. A call can also pass `purpose: "agent"` itself                                                                                                                                    |
 | None            | None                         | `PIYAPI_MCP_ALWAYS_LOAD` | unset                      | `off`: Claude Code keeps `get_memory_context` and `store_memory` behind its tool search like other MCP tools. Unset: the model sees these two from the first turn (about 500 tokens); other apps ignore the marker                                                                                                                     |
+| None            | None                         | `PIYAPI_MCP_SKILLS`      | unset                      | Whose approved skills the agent sees in `read_skill`. Unset: the repository's and those of `default`. A list such as `work,default` names others, `off` shows none                                                                                                                                                                     |
 | None            | None                         | `PIYAPI_MCP_RECALL`      | unset                      | `on`: the server's instructions open with one line asking the agent to look at memory before it answers or acts (`install --recall` sets it)                                                                                                                                                                                           |
+| None            | None                         | `PIYAPI_MCP_SAVE_CHECK`  | unset                      | `off`: `store_memory`, and `batch_create` with up to 10 memories, no longer add the (at most 3) stored memories nearest to what was saved. Unset: they do, with a rule for telling whether one is now out of date; one more read per save, and the save never waits more than 2.5 s for it                                             |
 | None            | None                         | `PIYAPI_MCP_SEARCH_LINE` | unset                      | `on`: `store_memory` and `update_memory` also ask the model for `search_line`, one line used only to find the memory later (about 230 more tokens of tool definitions). It helps only with a server that has note context switched on; piyapi.cloud has it since 27 December 2026                                                      |
 | None            | None                         | `PIYAPI_TIMEOUT_MS`      | `30000`                    | Fallback network request timeout in milliseconds                                                                                                                                                                                                                                                                                       |
 
@@ -282,10 +337,26 @@ npm test
 | `PIYAPI_TIMEOUT_MS`      |  Optional   | `30000`                    | Fallback timeout in milliseconds                                                                                                                                                                                     |
 | `PIYAPI_MCP_PURPOSE`     |  Optional   | unset                      | `agent`: agent context on every `get_memory_context` call                                                                                                                                                            |
 | `PIYAPI_MCP_ALWAYS_LOAD` |  Optional   | unset                      | `off`: Claude Code keeps `get_memory_context` and `store_memory` behind its tool search like other MCP tools. Unset: the model sees these two from the first turn (about 500 tokens); other apps ignore the marker   |
+| `PIYAPI_MCP_SKILLS`      |  Optional   | unset                      | Whose approved skills the agent sees in `read_skill`: a list of namespaces, or `off`. Unset: the repository's and those of `default`                                                                                 |
 | `PIYAPI_MCP_RECALL`      |  Optional   | unset                      | `on`: the server's instructions open with one line asking the agent to look at memory before it answers or acts (`install --recall` sets it)                                                                         |
 | `PIYAPI_MCP_END_USER_ID` |  Optional   | unset                      | The person this install serves, in a namespace several people share (see below)                                                                                                                                      |
+| `PIYAPI_CHECK_COMMITS`   |  Optional   | unset                      | `off`: a memory that names a commit comes without what became of that code (see below)                                                                                                                               |
 | `PIYAPI_PROVIDER_KEY`    |  Optional   | unset                      | Your own model provider key: `ask_memory` is answered by that provider, billed to that key (with `PIYAPI_PROVIDER`, `PIYAPI_PROVIDER_BASE_URL`, `PIYAPI_MODEL`). This install's own key only, never for HTTP callers |
 | `MCP_PORT`               |  Optional   | `3001`                     | Port number to activate HTTP/SSE transport mode                                                                                                                                                                      |
+
+### Is that decision still in the code?
+
+The coding hook saves a conversation with the commits it made. When a search, a recalled context, a single memory
+or `check_before_acting` returns such a memory, the server on your computer asks Git in the project's folder what
+became of the commit, and adds `commit_check` (in `get_memory_context`, a few lines at the end):
+
+- `state`: `reverted`, `changed`, `partly_changed`, `no_later_change_found` or `cannot_tell`;
+- `lines_written` and `lines_still_there`, and up to three `later` commits with one line as it `was` and as it is `now`;
+- `checked`: the version it was compared with, and when. Changes you have not committed are not looked at.
+
+At most three memories per answer are checked, in five seconds at most. No model and no network are used, and nothing
+Git says is sent to PiyAPI: it goes to your coding agent only. The answer is about the code, not about the reasons: a
+line that is still there does not prove the decision right. A caller over HTTP never gets it.
 
 ### Shared namespaces: `end_user_id`
 
@@ -308,7 +379,7 @@ never see each other's memories.
 
 ## 5. IDE Configuration Guides
 
-The quickest way is `npx -y @piyapi/mcp-server install <client>` (`install --list` names the apps), which writes
+The quickest way is `npx -y @piyapi/mcp-server@latest install <client>` (`install --list` names the apps), which writes
 the config for you. Both it and the snippets below use the core tools: `"PIYAPI_MCP_PROFILE": "core"` offers the five
 memory tools (`get_memory_context`, `search_memories`, `store_memory`, `update_memory`, `delete_memory`): about 4,800
 characters of tool definitions sent with every request, about 1,100 tokens with OpenAI's tokenizer (Claude's counts
@@ -453,7 +524,7 @@ This section provides an operational developer guide for software engineers and 
 
 1. **Key Provisioning**: Obtain your API credential (`sk_live_...`) from your administrative console or deployment configuration.
 2. **Configuration**: Add the MCP server block to your editor configuration file (`.cursor/mcp.json`, `claude_desktop_config.json`, `cline_mcp_settings.json`, or `.windsurf/mcp.json`).
-3. **Handshake**: Restart your IDE or reload the MCP server registry. The assistant will detect the 5 memory tools, 7 resources, 3 resource templates and 6 prompts (60 tools with `PIYAPI_MCP_PROFILE=full`; 65 tools and 7 prompts with `full,branches`).
+3. **Handshake**: Restart your IDE or reload the MCP server registry. The assistant will detect the 5 memory tools, 7 resources, 4 resource templates and 6 prompts (60 tools with `PIYAPI_MCP_PROFILE=full`; 65 tools and 7 prompts with `full,branches`).
 4. **First Store**: Verify persistence: Type _"Remember that our repository requires strict TypeScript ES2022 and all migrations must include automated rollback scripts."_
 5. **Verification**: In a new chat session, ask: _"What rules govern our migrations?"_ The model executes `get_memory_context` and answers from the verified constraint.
 
@@ -767,7 +838,7 @@ When upstream routes return a 404 status code, the client distinguishes between:
 | :-------------- | :--------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `store_memory`  | `content` (text, memory, body, message), `user_said` (the user's own words, kept after the note), `tags` (comma-delimited list or array) | Persist a new memory with automatic dense vector embedding, spatial indexing (`project`, `topic`), and knowledge graph ingestion.                                                                                                           |
 | `get_memory`    | `memory_id`, `id`                                                                                                                        | Retrieve an individual memory record by UUID with metadata and importance weight.                                                                                                                                                           |
-| `update_memory` | `memory_id`, `id`, `content` (optional)                                                                                                  | Update memory content, tags, project, topic, or metadata, generating a historical version automatically.                                                                                                                                    |
+| `update_memory` | `memory_id`, `id`, `content` (optional)                                                                                                  | Update memory content, tags, project, topic, or metadata, generating a historical version automatically. A corrected note that a newer one had replaced counts again.                                                                       |
 | `delete_memory` | `memory_id`, `id`                                                                                                                        | Soft-delete a memory record by UUID.                                                                                                                                                                                                        |
 | `memory_forget` | `request`, `namespace`, `page`, `remove`, `right`                                                                                        | Forget something in the user's own words: shows the messages that state it as numbered lines, then cuts the lines, words or messages the call names, and shows any message that still says the same. Needs a server of 26 Dec 2026 or later |
 | `memory_status` | `memory_id`, `id`                                                                                                                        | Whether a memory is searchable yet: embedding state, `searchable`, error, job progress (full profile only).                                                                                                                                 |
@@ -777,10 +848,10 @@ When upstream routes return a 404 status code, the client distinguishes between:
 
 ### Category 2: Search and Retrieval (2 tools)
 
-| Tool              | Accepted Aliases and Inputs                           | Description                                                                                                                    |
-| :---------------- | :---------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------- |
-| `search_memories` | `query` (`q`, `question`, `search`, `text`, `prompt`) | Execute hybrid retrieval (dense semantic vector plus sparse keyword) with optional historical time-travel filtering (`as_of`). |
-| `fuzzy_search`    | `query` (`q`, `question`, `search`, `text`)           | Execute typo-tolerant trigram search across memory records.                                                                    |
+| Tool              | Accepted Aliases and Inputs                           | Description                                                                                                                                                                                                                                                                                                                                                                                  |
+| :---------------- | :---------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `search_memories` | `query` (`q`, `question`, `search`, `text`, `prompt`) | Execute hybrid retrieval (dense semantic vector plus sparse keyword) with optional historical time-travel filtering (`as_of`). Says what `created_at` does not: `date` (the memory came with a date of its own), `edited_parts` (the words edits put in, with their time), `written` (a file that states no date: when it was written is not known), `superseded` (a newer one replaced it). |
+| `fuzzy_search`    | `query` (`q`, `question`, `search`, `text`)           | Execute typo-tolerant trigram search across memory records.                                                                                                                                                                                                                                                                                                                                  |
 
 ### Category 3: Session Mining and Proposals (3 tools)
 
@@ -865,6 +936,22 @@ Offered only with `PIYAPI_MCP_PROFILE=full,branches` (or by name in `PIYAPI_MCP_
 | `branch_merge`   | `branch_id`, `id`, `resolve_conflicts` (`strategy`: "branch" or "main")                  | Merge a speculative branch into the primary memory graph.                                             |
 | `branch_discard` | `branch_id`, `id`                                                                        | Discard a speculative branch and purge all sandboxed mutations cleanly.                               |
 
+### Skill Tools (2 by themselves, 4 in the profile)
+
+A skill is a procedure learned from a finished session that the account owner approved. When there is one whose owner lets agents be told about it, `read_skill` and `report_skill` join the tools by themselves, with the skills' names and descriptions in `read_skill`: agents seldom look for a skill on their own, and choose well from a list they see. Without such a skill the tool list does not change, and costs nothing more.
+
+- **Which skills:** those of the repository the server was started in and of the `default` namespace, at most 6,000 characters. `PIYAPI_MCP_SKILLS=work,default` names other namespaces, `off` shows none. When not all fit, `suggest_skill` joins too.
+- **The PiyAPI hooks** help where they are installed. Codex and Cursor keep outside tools from their model until it looks for one, so there the hook gives the same list: both get it when a session starts. In Codex that is a hook of its own: until you trust it in `/hooks`, the list comes with the first prompt instead, where it helps a little less. In Claude Code and Codex one line then stands beside each prompt and asks to open the skill that fits first. No prompt is sent anywhere for it. `PIYAPI_HOOKS_SESSION_SKILLS=false` turns all of this off.
+- **Not shown** to apps signed in with OAuth, and not when `PIYAPI_MCP_TOOLS` names the tools without `read_skill`. There, and everywhere else, approved skills are prompts and resources for the user to pick.
+- `PIYAPI_MCP_PROFILE=core,skills` offers all four at all times.
+
+| Tool            | Inputs                                                                                                                                         | Description                                                                                                                                                                                       |
+| :-------------- | :--------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `suggest_skill` | `task`, `namespace`, `paths`, `inputs`                                                                                                         | One approved skill that fits the task, a question to settle first, or none. Only skills whose owner allows suggestions; the answer never holds instructions.                                      |
+| `read_skill`    | `skill` (name or id), `task`, `inputs`                                                                                                         | The steps of one approved skill as in use now. Refused once its owner withdrew it.                                                                                                                |
+| `skill_task`    | `action` (start, read, attempt, report), `skill_id`, `task_id`, `request`, `subject`, `attempts`, `attempt`, `status`, `result`, `valid_until` | Work that one agent can hand to another by its id. Attempts are counted over all agents, a result about another subject is not used, and an attempt whose outcome is unknown waits for the owner. |
+| `report_skill`  | `id`, `outcome`, `note`, `task`                                                                                                                | How following a skill went; the owner sees it.                                                                                                                                                    |
+
 ### Category 13: Compliance and Entity Masking (1 tool)
 
 | Tool        | Accepted Aliases and Inputs           | Description                                                                                                             |
@@ -873,10 +960,10 @@ Offered only with `PIYAPI_MCP_PROFILE=full,branches` (or by name in `PIYAPI_MCP_
 
 ### Category 14: Synthesis and Deep Q&A (2 tools)
 
-| Tool                  | Accepted Aliases and Inputs                               | Description                                                                                                                                                       |
-| :-------------------- | :-------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ask_memory`          | `query` (`question`, `prompt`, `message`, `text`, `q`)    | Execute multi-hop synthesis queries against stored memories with multi-tier RAG and citation grounding.                                                           |
-| `check_before_acting` | `statement` (required), `namespace`, `limit`, `use_judge` | Check a proposed action or statement against stored history before acting: returns contradicting or superseded memories with dates and who wrote them. Read-only. |
+| Tool                  | Accepted Aliases and Inputs                               | Description                                                                                                                                                                                                                                                                                                                                                                            |
+| :-------------------- | :-------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ask_memory`          | `query` (`question`, `prompt`, `message`, `text`, `q`)    | Execute multi-hop synthesis queries against stored memories with multi-tier RAG and citation grounding. The reply's `answered` says whether there is an answer; when it is `false`, `reason` says why (`abstained`: the memories do not hold it; `search_leg_failed:...` or `decrypt`: part of the search failed, so ask again), and without a model key `context` holds the memories. |
+| `check_before_acting` | `statement` (required), `namespace`, `limit`, `use_judge` | Check a proposed action or statement against stored history before acting: returns contradicting or superseded memories with dates and who wrote them. Read-only.                                                                                                                                                                                                                      |
 
 ### Category 15: Deduplication and Hygiene (1 tool)
 
@@ -957,7 +1044,8 @@ Inspect real-time telemetry and state directly via MCP resource URIs:
 | `piyapi://usage/dashboard`           | `application/json` | Real-time API usage analytics, monthly quotas, and plan limits.                                        |
 | `piyapi://memory/{memory_id}`        | `application/json` | Dynamic URI template to retrieve a specific memory record by its UUID.                                 |
 | `piyapi://profile/{namespace}`       | `application/json` | Template: what is known about one end user (namespace), each line with its source memory ids.          |
-| `piyapi://skills/{namespace}/{name}` | `text/markdown`    | Template: a SKILL.md procedure learned from a past agent session and approved by the account owner.    |
+| `piyapi://skills/{namespace}/{name}` | `text/markdown`    | Template: an approved SKILL.md procedure, the revision in use now.                                     |
+| `piyapi://skill-revisions/{id}`      | `text/markdown`    | Template: one revision of a skill by its id; refused once it was withdrawn.                            |
 
 ---
 
@@ -982,21 +1070,21 @@ Standardized agent prompt templates for high-value cognitive operations:
 ### Test Execution Commands
 
 ```bash
-# Unit, schema, transport, OAuth, installer and hook tests (32 suites)
+# Unit, schema, transport, OAuth, installer and hook tests (42 suites)
 npm test
 
 # Live stdio integration test against production (19 suites)
 node scripts/test-live-stdio-client.cjs
 ```
 
-### What the published package serves (checked 27 December 2026, version 2.6.0)
+### What the published package serves (checked 28 December 2026, version 2.7.0)
 
 ```
 Protocol versions accepted     2025-11-25, 2025-06-18, 2024-11-05
 Tools                          5 (60 with PIYAPI_MCP_PROFILE=full)
 Prompts                        6
 Resources                      7, plus 3 resource templates
-npm test                       35 suites pass (run by prepublishOnly before every publish)
+npm test                       42 suites pass (run by prepublishOnly before every publish)
 ```
 
 ---

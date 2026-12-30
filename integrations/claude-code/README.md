@@ -17,7 +17,7 @@ The key is asked for when the plugin is enabled and kept in the system keychain.
 Or from a terminal, with no prompts:
 
 ```bash
-npx -y @piyapi/mcp-server install claude-code --plugin <this repo's integrations folder, or owner/repo>
+npx -y @piyapi/mcp-server@latest install claude-code --plugin <this repo's integrations folder, or owner/repo>
 ```
 
 This runs `claude plugin marketplace add` and `claude plugin install piyapi-memory@piyapi --config api_key=…`.
@@ -26,11 +26,11 @@ Plain `install claude-code` adds only the MCP server, without the hooks.
 To see exactly what the hooks would send, redacted, without sending anything:
 
 ```bash
-npx -y @piyapi/mcp-server hooks test                                   # a sample with fake secrets
-npx -y @piyapi/mcp-server hooks test --transcript ~/.claude/projects/<project>/<session>.jsonl
+npx -y @piyapi/mcp-server@latest hooks test                                   # a sample with fake secrets
+npx -y @piyapi/mcp-server@latest hooks test --transcript ~/.claude/projects/<project>/<session>.jsonl
 ```
 
-`npx -y @piyapi/mcp-server status` shows, per app, whether the hooks are installed, their version and the last
+`npx -y @piyapi/mcp-server@latest status` shows, per app, whether the hooks are installed, their version and the last
 capture. It shows the time and result, never the text.
 
 ## What the hooks do
@@ -41,7 +41,7 @@ capture. It shows the time and result, never the text.
 | `Stop`             | Hands the transcript lines added since the last save to a detached process that sends them. In the terminal app it waits until at least `capture_batch` messages (default 4) are waiting. Everywhere else (`claude -p`, the Agent SDK, the desktop app and IDE extensions) it sends every turn: `claude -p` sends no `SessionEnd` and stops unfinished background hooks when it exits, so a waiting turn would be lost                                                                                                                                                                                                                                                                   | About 50 ms; the send runs after Claude Code moves on                                                            |
 | `PreCompact`       | Hands whatever is waiting to a detached process that sends it, before the context is compacted                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | About 50 ms                                                                                                      |
 | `SessionEnd`       | Sends whatever is left, from a detached process. Claude Code gives a plugin's SessionEnd hooks 1.5 s, which is too short for a request                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | About 50 ms                                                                                                      |
-| `UserPromptSubmit` | **Off by default.** With `prompt_recall` on: asks memory for the context of the prompt (of a long one, its start and its end) and adds the notes this session was not given before (again after a compaction); nothing when no match is close                                                                                                                                                                                                                                                                                                                                                                                                                                            | Off: Node starts and exits. On: up to 3 s and 2,400 tokens per prompt                                            |
+| `UserPromptSubmit` | One line that asks to open the approved skill that fits first, when you have skills that agents may be told about (`session_skills`; nothing is sent for it). **Off by default:** with `prompt_recall` on, asks memory for the context of the prompt (of a long one, its start and its end) and adds the notes this session was not given before (again after a compaction); nothing when no match is close                                                                                                                                                                                                                                                                              | Node starts and exits; about 35 tokens with skills. With recall: up to 3 s and 2,400 tokens per prompt           |
 
 Every hook fails open:
 
@@ -192,21 +192,22 @@ with no name before it gets through. Turn `capture` off for sessions that handle
 
 Set when the plugin is enabled, or later with `/plugin configure`. Hooks read each one as `CLAUDE_PLUGIN_OPTION_<NAME>`.
 
-| Setting                          | Default                    | What it does                                                                                                                                                                           |
-| -------------------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `api_key`                        | (asked for)                | Your PiyAPI key. Kept in the keychain                                                                                                                                                  |
-| `base_url`                       | `https://api.piyapi.cloud` | For a self-hosted PiyAPI                                                                                                                                                               |
-| `capture`                        | on                         | Off: nothing you type or read leaves the machine (no saving, no prompt recall); SessionStart context still loads if `session_context` is on                                            |
-| `capture_tools`                  | off                        | Also send tool calls (first 200 characters) and results (first 500) as role `tool` messages                                                                                            |
-| `capture_batch`                  | 4                          | Messages to collect before a Stop sends them (PreCompact and SessionEnd send what is left)                                                                                             |
-| `session_context`                | on                         | Off: nothing is added at session start                                                                                                                                                 |
-| `session_status`                 | on                         | Off: no line for you at session start about the notes loaded, or why there are none                                                                                                    |
-| `context_tokens`                 | 1500                       | Most tokens of memory added at session start (500 to 2,500; Claude Code shows the model at most 10,000 characters of it)                                                               |
-| `prompt_recall`                  | off                        | Ask memory on every prompt and add the notes the session has not seen. Worth it when prompts name what they are about; short ones ("continue") gain little                             |
-| `prompt_recall_with_other_hooks` | off                        | Prompt recall sends the prompt as a search before other prompt hooks decide, so it is skipped while another `UserPromptSubmit` hook is in your Claude Code settings; on: search anyway |
-| `capture_in_ci`                  | off                        | Capture in CI (GitHub Actions, GitLab CI and the like, from the `CI` and provider variables). Off: bot runs are not stored; recall still works                                         |
-| `namespace_identity`             | (empty)                    | `strict`: a remote's port and path case are part of the repository's namespace (notes saved under the old one stay readable). For when `status` reports a collision                    |
-| `namespace`                      | (empty)                    | One namespace for every repository instead of one each. Letters, digits, `. _ : -`, at most 100                                                                                        |
+| Setting                          | Default                    | What it does                                                                                                                                                                                          |
+| -------------------------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `api_key`                        | (asked for)                | Your PiyAPI key. Kept in the keychain                                                                                                                                                                 |
+| `base_url`                       | `https://api.piyapi.cloud` | For a self-hosted PiyAPI                                                                                                                                                                              |
+| `capture`                        | on                         | Off: nothing you type or read leaves the machine (no saving, no prompt recall); SessionStart context still loads if `session_context` is on                                                           |
+| `capture_tools`                  | off                        | Also send tool calls (first 200 characters) and results (first 500) as role `tool` messages                                                                                                           |
+| `capture_batch`                  | 4                          | Messages to collect before a Stop sends them (PreCompact and SessionEnd send what is left)                                                                                                            |
+| `session_context`                | on                         | Off: nothing is added at session start                                                                                                                                                                |
+| `session_status`                 | on                         | Off: no line for you at session start about the notes loaded, or why there are none                                                                                                                   |
+| `session_skills`                 | on                         | Off: no line beside your prompts about the skills you approved (`PIYAPI_MCP_SKILLS=off` for the server takes them out of the tools too). Read at session start, so off with `session_context` as well |
+| `context_tokens`                 | 1500                       | Most tokens of memory added at session start (500 to 2,500; Claude Code shows the model at most 10,000 characters of it)                                                                              |
+| `prompt_recall`                  | off                        | Ask memory on every prompt and add the notes the session has not seen. Worth it when prompts name what they are about; short ones ("continue") gain little                                            |
+| `prompt_recall_with_other_hooks` | off                        | Prompt recall sends the prompt as a search before other prompt hooks decide, so it is skipped while another `UserPromptSubmit` hook is in your Claude Code settings; on: search anyway                |
+| `capture_in_ci`                  | off                        | Capture in CI (GitHub Actions, GitLab CI and the like, from the `CI` and provider variables). Off: bot runs are not stored; recall still works                                                        |
+| `namespace_identity`             | (empty)                    | `strict`: a remote's port and path case are part of the repository's namespace (notes saved under the old one stay readable). For when `status` reports a collision                                   |
+| `namespace`                      | (empty)                    | One namespace for every repository instead of one each. Letters, digits, `. _ : -`, at most 100                                                                                                       |
 
 Inside a prompt, `<private>` … `</private>` keeps that text out of memory and out of search queries. It is stored as
 `[private]`, and the reply can still repeat it. `#nosave` (also `#no-save` or `[nosave]`) keeps the whole turn out:

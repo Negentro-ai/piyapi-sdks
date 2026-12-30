@@ -3,6 +3,7 @@
  * as metadata.search_line. fetch is stubbed: no network. Loads the built ../dist/index.js, so run `npm run build` first.
  */
 require('./lib/echo-request-id.cjs');
+process.env.PIYAPI_MCP_SAVE_CHECK = 'off'; // the read after a save has its own test (test-save-nearest.cjs)
 const assert = require('assert');
 const { execFileSync } = require('child_process');
 

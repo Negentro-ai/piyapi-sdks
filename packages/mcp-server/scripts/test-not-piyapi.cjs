@@ -5,6 +5,7 @@
  * text to the host it named. Real HTTP servers on this machine; nothing leaves it.
  * Loads the built ../dist, so run `npm run build` (tsc) first.
  */
+process.env.PIYAPI_MCP_SAVE_CHECK = 'off'; // the read after a save has its own test (test-save-nearest.cjs)
 const assert = require('assert');
 const fs = require('fs');
 const http = require('http');

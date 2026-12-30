@@ -14,6 +14,7 @@
  */
 
 require('./lib/echo-request-id.cjs'); // the stand-in API returns each request's id, as PiyAPI does
+process.env.PIYAPI_MCP_SAVE_CHECK = 'off'; // the read after a save has its own test (test-save-nearest.cjs)
 const assert = require('assert');
 const http = require('http');
 const path = require('path');

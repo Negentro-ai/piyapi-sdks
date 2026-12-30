@@ -805,9 +805,16 @@ async function run() {
       hooksStatus({ home: h, cwd: path.join(home, 'project'), env, claudePlugins: () => [] }).find(
         (r) => r.app === 'codex' && r.scope === 'user'
       );
-    const all = ['Interrupt', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit'];
+    const all = [
+      'Interrupt',
+      'SessionEnd',
+      'SessionStart',
+      'SessionStart (skills)',
+      'Stop',
+      'UserPromptSubmit',
+    ];
 
-    // b. A fresh install has no trust records: all five are named, and status says where to trust them.
+    // b. A fresh install has no trust records: all six are named, and status says where to trust them.
     let c = codexOf();
     assert.deepStrictEqual([...c.codex_trust.untrusted].sort(), all);
     assert.strictEqual(c.missing_events, undefined, 'a fresh install has every hook');
@@ -842,17 +849,18 @@ async function run() {
     const real = fs.realpathSync(hooksFile);
     const records = (keyPath, extra = () => '') =>
       Object.entries(doc.hooks)
-        .map(([event, groups]) => {
+        .flatMap(([event, groups]) => {
           const gi = groups.findIndex((g) =>
             g.hooks.some((h) => /piyapi-hook\.cjs/.test(h.command))
           );
-          const hi = groups[gi].hooks.findIndex((h) => /piyapi-hook\.cjs/.test(h.command));
-          const hash = codexHookHash(event, groups[gi].matcher, groups[gi].hooks[hi]);
-          return `\n[hooks.state.${JSON.stringify(`${keyPath}:${label[event]}:${gi}:${hi}`)}]\ntrusted_hash = "${hash}"\n${extra(event)}`;
+          return groups[gi].hooks.map((h, hi) => {
+            const hash = codexHookHash(event, groups[gi].matcher, h);
+            return `\n[hooks.state.${JSON.stringify(`${keyPath}:${label[event]}:${gi}:${hi}`)}]\ntrusted_hash = "${hash}"\n${extra(event)}`;
+          });
         })
         .join('');
     fs.writeFileSync(toml, `${base}\n[hooks.state]\n${records(real)}`);
-    assert.strictEqual(codexOf().codex_trust, undefined, 'all four trusted');
+    assert.strictEqual(codexOf().codex_trust, undefined, 'all trusted');
 
     // d. A hook rewritten after it was trusted is "modified"; enabled = false is "disabled".
     fs.writeFileSync(
@@ -888,6 +896,7 @@ async function run() {
         `hooks.state.${k('Interrupt')}.trusted_hash = "${hashes.Interrupt}"`,
         '[hooks.state]',
         `${k('SessionStart')} = { trusted_hash = "${hashes.SessionStart}" }`,
+        `${k('SessionStart').replace(/0"$/, '1"')} = { trusted_hash = "${codexHookHash('SessionStart', doc.hooks.SessionStart[0].matcher, doc.hooks.SessionStart[0].hooks[1])}" }`,
         `${k('UserPromptSubmit')} = { enabled = true, trusted_hash = "${hashes.UserPromptSubmit}" } # trusted`,
         `${k('Stop')} = {trusted_hash="${hashes.Stop}"}`,
       ].join('\n')
@@ -912,10 +921,29 @@ async function run() {
         fs.chmodSync(toml, 0o600);
       }
     }
-    // h. No config.toml at all: no records, so all five are untrusted.
+    // h. No config.toml at all: no records, so all six are untrusted.
     fs.rmSync(toml, { force: true });
     assert.deepStrictEqual([...codexOf().codex_trust.untrusted].sort(), all);
     assert.ok(codexHookStates('').size === 0);
+
+    // An install over a version without the skills hook: the trust given to the others still holds, only it is named.
+    {
+      const now = fs.readFileSync(hooksFile, 'utf8');
+      const before = JSON.parse(now);
+      before.hooks.SessionStart[0].hooks.pop();
+      fs.writeFileSync(hooksFile, JSON.stringify(before, null, 2));
+      assert.deepStrictEqual(codexOf().missing_events, ['SessionStart (skills)']);
+      fs.writeFileSync(
+        toml,
+        `${base}\n${records(real).replace(/\n\[[^\]]*session_start:0:1[^[]*/, '\n')}`
+      );
+      fs.writeFileSync(hooksFile, now);
+      const c2 = codexOf();
+      assert.deepStrictEqual(c2.codex_trust.untrusted, ['SessionStart (skills)']);
+      assert.deepStrictEqual(c2.codex_trust.modified, []);
+      assert.strictEqual(c2.missing_events, undefined);
+      fs.rmSync(toml, { force: true });
+    }
 
     // i. A hooks file from an earlier version, without the Interrupt hook: status names it and says how to add it.
     const shipped = fs.readFileSync(hooksFile, 'utf8');

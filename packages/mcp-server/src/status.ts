@@ -104,7 +104,7 @@ export function parseStatusArgs(argv: string[]): StatusArgs {
 const HELP = `Check PiyAPI memory in your agent apps.
 
 Usage:
-  npx -y @piyapi/mcp-server status [options]      (alias: doctor)
+  npx -y @piyapi/mcp-server@latest status [options]      (alias: doctor)
 
 Reports, per app: config file found, PiyAPI entry, tool profile, package version (pinned or unpinned) and scope;
 this package's version against npm's latest; whether each key works and when it expires (one request per key to
@@ -707,7 +707,7 @@ export async function buildStatus(
 
   if (entriesFound.length === 0 && !pluginInstalled) {
     problems.push(
-      'PiyAPI is not set up in any app config found here. Run: npx -y @piyapi/mcp-server install --detect'
+      'PiyAPI is not set up in any app config found here. Run: npx -y @piyapi/mcp-server@latest install --detect'
     );
   }
   if (
@@ -1046,7 +1046,7 @@ export function formatStatus(r: StatusReport, home: string): string {
       : '';
     out.push(
       h.installed
-        ? `  [ok]   ${label}: installed${h.version ? `, version ${h.version}` : ''}${h.config ? ` (${shortPath(h.config, home)})` : ''}${last}`
+        ? `  [ok]   ${label}: installed${h.version ? `, version ${h.version}` : ''}${h.config ? ` (${shortPath(h.config, home)})` : ''}${last}${h.saves_conversations === false ? '; conversations are not saved' : ''}`
         : `  [--]   ${label}: not installed${h.app === 'claude-code' ? ' (they come with the piyapi-memory plugin)' : ` (install ${h.app} adds them)`}${last}`
     );
   }

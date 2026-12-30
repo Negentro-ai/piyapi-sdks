@@ -21,7 +21,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 
-import { backup, onPath, parseJsonObject, writeFile } from './config-files.js';
+import { backup, fsReason, onPath, parseJsonObject, writeFile } from './config-files.js';
 import { packageVersion } from './version.js';
 
 export type HookApp = 'codex' | 'cursor';
@@ -143,6 +143,8 @@ export function hookEntries(app: HookApp, run: string): Record<string, Handler[]
               timeout: 10,
               statusMessage: 'Loading PiyAPI memory',
             }),
+            // Beside the first and after it, so an update leaves the trust given to the other hooks as it is.
+            cmd(run, 'session-skills --app codex', { timeout: 5 }),
           ],
         },
       ],
@@ -165,6 +167,12 @@ export function hookEntries(app: HookApp, run: string): Record<string, Handler[]
     sessionEnd: [c('capture-final --app cursor', 10)],
   };
 }
+
+/** A handler of PiyAPI's in words, for status: Codex has two for a session's start. */
+const handlerName = (event: string, h: unknown) =>
+  /\ssession-skills(?:\s|$)/.test(String((h as Handler)?.command ?? ''))
+    ? `${event} (skills)`
+    : event;
 
 /** The handlers of one event in a hooks file: Codex nests them in matcher groups ({ hooks: [...] }), Cursor does not. */
 export function handlersOf(list: unknown): unknown[] {
@@ -333,6 +341,39 @@ export function projectProfileId(cwd: string): string {
   return createHash('sha256').update(`path:${root}`).digest('hex').slice(0, 16);
 }
 
+/**
+ * The namespace this repository's own memory is in: the one a new session here starts with, worked out by this package's
+ * hook script (never a project's copy). Null when it cannot be told.
+ * @param cwd A folder in the repository
+ * @param dir ~/.piyapi
+ */
+export function repositoryNamespace(cwd: string, dir: string): string | null {
+  return repositoryNamespaces(cwd, dir)[0] ?? null;
+}
+
+/**
+ * The same, with the one its memory was in before 2.6 when that differs; empty when it cannot be told.
+ * @param cwd A folder in the repository
+ * @param dir ~/.piyapi
+ */
+export function repositoryNamespaces(cwd: string, dir: string): string[] {
+  const saved = process.env.PIYAPI_HOME;
+  try {
+    process.env.PIYAPI_HOME = dir;
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const hook = require(path.join(__dirname, '..', 'hooks', SCRIPT_NAME)) as {
+      repoNamespace: (cwd: string) => { namespace: string; legacy?: string };
+    };
+    const { namespace, legacy } = hook.repoNamespace(cwd);
+    return [namespace, legacy].filter((n): n is string => Boolean(n));
+  } catch {
+    return [];
+  } finally {
+    if (saved === undefined) delete process.env.PIYAPI_HOME;
+    else process.env.PIYAPI_HOME = saved;
+  }
+}
+
 /** What the hooks' credentials file holds, or null when there is none (or it cannot be read). */
 export function readCredentials(
   dir: string,
@@ -458,17 +499,116 @@ export function applyHooks(p: Extract<HookPlan, { ok: true }>): string[] {
   return out;
 }
 
-/** What the user must do after installing an app's hooks. */
-export function hookNotes(app: HookApp): string[] {
-  return app === 'codex'
-    ? [
-        'Codex runs a new or changed hook only after you trust it: open /hooks in Codex (Settings > Hooks in the app) and trust the five PiyAPI hooks.',
-        'The hooks save prompts and replies (secrets redacted) to PiyAPI. Turn that off with {"capture": false} in ~/.piyapi/hooks.json; see what is sent with: npx -y @piyapi/mcp-server hooks test --app codex',
-      ]
-    : [
-        'Cursor reloads hooks.json on save. The hooks save prompts and replies (secrets redacted) to PiyAPI; turn that off with {"capture": false} in ~/.piyapi/hooks.json.',
-        'See what is sent with: npx -y @piyapi/mcp-server hooks test --app cursor',
-      ];
+/**
+ * What the user must do after installing an app's hooks.
+ * @param app The app
+ * @param saving Whether its hooks save conversations now
+ */
+export function hookNotes(app: HookApp, saving: boolean): string[] {
+  return [
+    app === 'codex'
+      ? 'Codex runs a new or changed hook only after you trust it: open /hooks in Codex (Settings > Hooks in the app) and trust the six PiyAPI hooks.'
+      : 'Cursor reloads hooks.json on save.',
+    saving
+      ? `The hooks save prompts and replies (secrets redacted) to PiyAPI. Turn that off with {"capture": false} in ~/.piyapi/hooks.json; see what is sent with: npx -y @piyapi/mcp-server@latest hooks test --app ${app}`
+      : 'The hooks load memory at session start and save nothing.',
+  ];
+}
+
+// ─── Saving conversations: the user's choice, per app ──────────────
+
+/**
+ * What ~/.piyapi/hooks.json says about saving an app's conversations; 'unreadable' pauses all sending. 'unset': hooks in
+ * the person's own folder save (installed before the question existed), a project's copy does not (projectCopy in
+ * hooks/piyapi-hook.cjs), because it comes with a clone to people nobody asked.
+ */
+export type SavingChoice = 'on' | 'off' | 'unset' | 'unreadable';
+
+const settingsFile = (dir: string) => path.join(dir, 'hooks.json');
+
+/**
+ * Read the choice for one app, as setting('capture') in hooks/piyapi-hook.cjs does: off anywhere is off.
+ * @param dir ~/.piyapi
+ * @param app The app
+ */
+export function savingChoice(dir: string, app: 'claude-code' | HookApp): SavingChoice {
+  let text: string;
+  try {
+    text = fs.readFileSync(settingsFile(dir), 'utf8');
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'unset' : 'unreadable';
+  }
+  let doc: Record<string, unknown> | null;
+  try {
+    doc = JSON.parse(text);
+  } catch {
+    doc = null;
+  }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+    return 'unreadable';
+  }
+  const own = (doc.apps as Record<string, { capture?: unknown }> | undefined)?.[app]?.capture;
+  const said = [doc.capture, own].filter((v) => v !== undefined && v !== null && v !== '');
+  if (said.length === 0) {
+    return 'unset';
+  }
+  const on = (v: unknown) =>
+    v === true || ['true', '1', 'yes', 'on'].includes(String(v).trim().toLowerCase());
+  return said.every(on) ? 'on' : 'off';
+}
+
+/**
+ * Whether saving is off for this app only because nobody could be asked: an install at a terminal asks then.
+ * @param dir ~/.piyapi
+ * @param app The app
+ */
+export function savingUnasked(dir: string, app: HookApp): boolean {
+  try {
+    const doc = JSON.parse(fs.readFileSync(settingsFile(dir), 'utf8'));
+    return doc?.apps?.[app]?.capture === false && doc.apps[app].asked === false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Write the choice for some apps; every other setting is kept, and a backup is made. Throws when the file cannot be
+ * read as JSON (sending is paused then, so nothing is saved meanwhile).
+ * @param dir ~/.piyapi
+ * @param apps The apps
+ * @param saving On or off
+ * @param asked false: nobody could be asked, so it is off until somebody is (savingUnasked)
+ * @returns whether the file changed
+ */
+export function writeSavingChoice(
+  dir: string,
+  apps: ReadonlyArray<'claude-code' | HookApp>,
+  saving: boolean,
+  asked = true
+): boolean {
+  const file = settingsFile(dir);
+  const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  const doc = parseJsonObject(text);
+  if (!doc) {
+    throw new Error(`${file} is not a JSON object`);
+  }
+  const record = (v: unknown) =>
+    v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  const all = { ...record(doc.apps) };
+  for (const app of apps) {
+    const { asked: _before, ...rest } = record(all[app]);
+    all[app] = { ...rest, capture: saving, ...(asked ? {} : { asked: false }) };
+  }
+  const next = JSON.stringify({ ...doc, apps: all }, null, 2) + '\n';
+  if (next === text) {
+    return false;
+  }
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (text) {
+    backup(file, false);
+  }
+  writeFile(file, next, false);
+  return true;
 }
 
 // ─── Codex hook trust ──────────────────────────────────────────────
@@ -478,7 +618,7 @@ export function hookNotes(app: HookApp): string[] {
  * Trust is `[hooks.state."<hooks.json real path>:<event>:<group>:<handler>"] trusted_hash = "sha256:…"` in the user's
  * config.toml; the hash is SHA-256 of the handler's normalized identity as sorted, compact JSON. Reproduced from
  * openai/codex codex-rs/hooks/src/engine/discovery.rs (hook_hash) and codex-config's version_for_toml, and checked
- * against the app server's hooks/list for all five PiyAPI hooks, Interrupt included (22 Dec 2026).
+ * against the app server's hooks/list for PiyAPI's hooks, Interrupt included (22 Dec 2026).
  */
 
 const CODEX_EVENT_LABEL: Record<string, string> = {
@@ -732,11 +872,12 @@ export function codexTrust(
           return;
         }
         const hash = codexHookHash(event, (g as Handler).matcher, h as Handler);
+        const name = handlerName(event, h);
         const st =
           states.get(`${real}:${label}:${gi}:${hi}`) ??
           states.get(`${hooksFile}:${label}:${gi}:${hi}`);
         out.push({
-          event,
+          event: name,
           trust:
             st?.enabled === false
               ? 'disabled'
@@ -762,6 +903,8 @@ export interface HooksReport {
   scope?: 'user' | 'project';
   config?: string;
   script?: string;
+  /** Codex, Cursor: whether the installed hooks save conversations, per ~/.piyapi/hooks.json. */
+  saves_conversations?: boolean;
   detail?: string;
   /** Other (not PiyAPI) handlers on the prompt event in this file: they run at the same time as PiyAPI's. */
   other_prompt_hooks?: number;
@@ -1054,18 +1197,33 @@ function defaultClaudePlugins(env: NodeJS.ProcessEnv): unknown[] | null {
   if (!onPath('claude', env)) {
     return null;
   }
+  // On Windows, claude installed with npm is a .cmd file, which only cmd.exe can start; never one in this folder.
+  const [cmd, args, extra] =
+    process.platform === 'win32'
+      ? [
+          env.ComSpec || 'cmd.exe',
+          ['/d', '/s', '/c', 'claude plugin list --json'],
+          { NoDefaultCurrentDirectoryInExePath: '1' },
+        ]
+      : ['claude', ['plugin', 'list', '--json'], {}];
   try {
     return JSON.parse(
-      execFileSync('claude', ['plugin', 'list', '--json'], {
+      execFileSync(cmd, args, {
         encoding: 'utf8',
         timeout: 8000,
         stdio: ['ignore', 'pipe', 'ignore'],
-        env,
+        env: { ...env, ...extra },
       })
     );
   } catch {
     return null;
   }
+}
+
+/** Whether the piyapi-memory plugin is already in Claude Code (null: could not tell). */
+export function claudePluginInstalled(env: NodeJS.ProcessEnv): boolean | null {
+  const list = defaultClaudePlugins(env);
+  return list === null ? null : findClaudePlugin(list) !== null;
 }
 
 function sameFile(a: string, b: string): boolean {
@@ -1170,17 +1328,20 @@ export function hooksStatus(o: {
         const events = (doc?.hooks ?? {}) as Record<string, unknown>;
         for (const [event, list] of Object.entries(events)) {
           const handlers = handlersOf(list);
-          if (handlers.filter(isOurs).length > 1) {
-            duplicates.push(event);
-          }
+          const ours = handlers.filter(isOurs).map((h) => handlerName(event, h));
+          duplicates.push(...new Set(ours.filter((name, i) => ours.indexOf(name) !== i)));
           if (event === (app === 'codex' ? 'UserPromptSubmit' : 'beforeSubmitPrompt')) {
             otherPrompt = handlers.filter((h) => !isOurs(h)).length;
           }
         }
         if (installed) {
-          for (const event of Object.keys(hookEntries(app, 'node'))) {
-            if (!handlersOf(events[event]).some(isOurs)) {
-              missing.push(event);
+          for (const [event, expected] of Object.entries(hookEntries(app, 'node'))) {
+            const ours = handlersOf(events[event]).filter(isOurs);
+            const names = ours.map((h) => handlerName(event, h));
+            for (const h of handlersOf(expected)) {
+              if (!names.includes(handlerName(event, h))) {
+                missing.push(handlerName(event, h));
+              }
             }
           }
         }
@@ -1191,11 +1352,16 @@ export function hooksStatus(o: {
         continue;
       }
       let version: string | null = null;
+      let waitsForYes = false;
       try {
-        version = scriptVersion(fs.readFileSync(loc.script, 'utf8'));
+        const text = fs.readFileSync(loc.script, 'utf8');
+        version = scriptVersion(text);
+        // Before 2.7.0 a project's copy saved without a yes.
+        waitsForYes = scope === 'project' && text.includes('function projectCopy(');
       } catch {
         // no script
       }
+      const choice = savingChoice(dir, app);
       const last = lastCapture(app, dir);
       out.push({
         app,
@@ -1204,6 +1370,9 @@ export function hooksStatus(o: {
         scope,
         config: loc.config,
         script: loc.script,
+        ...(installed
+          ? { saves_conversations: choice === 'on' || (choice === 'unset' && !waitsForYes) }
+          : {}),
         ...(installed && !version
           ? { detail: `the hooks file runs ${loc.script}, which is missing` }
           : {}),
@@ -1556,10 +1725,14 @@ async function runQueue(
 const HELP = `See exactly what PiyAPI's session hooks would send, without sending anything; look after their queue.
 
 Usage:
-  npx -y @piyapi/mcp-server hooks test [--app claude-code|codex|cursor] [--transcript <file.jsonl>] [--tools] [--json]
-  npx -y @piyapi/mcp-server hooks queue [--app claude-code|codex|cursor] [--json]
-  npx -y @piyapi/mcp-server hooks queue --release <session id|all> [--app claude-code|codex|cursor] --yes
-  npx -y @piyapi/mcp-server hooks queue --discard <session id|all> [--app claude-code|codex|cursor] --yes
+  npx -y @piyapi/mcp-server@latest hooks test [--app claude-code|codex|cursor] [--transcript <file.jsonl>] [--tools] [--json]
+  npx -y @piyapi/mcp-server@latest hooks saving [on|off] --app codex|cursor
+  npx -y @piyapi/mcp-server@latest hooks queue [--app claude-code|codex|cursor] [--json]
+  npx -y @piyapi/mcp-server@latest hooks queue --release <session id|all> [--app claude-code|codex|cursor] --yes
+  npx -y @piyapi/mcp-server@latest hooks queue --discard <session id|all> [--app claude-code|codex|cursor] --yes
+
+saving: whether the hooks save that app's conversations (your prompts and its replies, secrets redacted). Without on or
+off it says how it is set. Kept in ~/.piyapi/hooks.json. In Claude Code it is an option of the piyapi-memory plugin.
 
 queue: per session, the messages waiting to be sent, held (refused by the server, captured for another API URL or
 key, or queued by an older version) and damaged. Counts and reasons only, never message text. --release puts held
@@ -1658,6 +1831,66 @@ function installedScript(
   return null;
 }
 
+/** `hooks saving [on|off] --app <app>`: say or change whether an app's conversations are saved. */
+function runSaving(argv: string[], dir: string, log: (line: string) => void): number {
+  let app: HookApp | undefined;
+  let to: boolean | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const named = argv[i] === '--app' ? argv[i + 1] : /^--app=(.*)$/.exec(argv[i])?.[1];
+    if ((HOOK_APPS as string[]).includes(named ?? '')) {
+      app = named as HookApp;
+      i += argv[i] === '--app' ? 1 : 0;
+    } else if (argv[i] === 'on' || argv[i] === 'off') {
+      to = argv[i] === 'on';
+    } else {
+      log(`Unknown option ${argv[i]}.\n\n${HELP}`);
+      return 2;
+    }
+  }
+  if (!app) {
+    log(
+      `Name the app: hooks saving ${to === undefined ? '' : to ? 'on ' : 'off '}--app codex|cursor`
+    );
+    return 2;
+  }
+  const file = settingsFile(dir);
+  if (to !== undefined) {
+    try {
+      writeSavingChoice(dir, [app], to);
+    } catch (err) {
+      log(
+        `Not changed: ${file} could not be written (${err instanceof Error ? err.message : fsReason(err)}).`
+      );
+      return 1;
+    }
+  }
+  const now = savingChoice(dir, app);
+  if (now === 'unreadable') {
+    log(`${file} cannot be read as JSON, so nothing is saved or recalled until it is fixed.`);
+    return 1;
+  }
+  if (now === 'unset') {
+    log(
+      `Nobody has said whether to save ${app} conversations (${file}). Hooks in your home folder save them; hooks that came with a project do not. Set it: hooks saving on|off --app ${app}`
+    );
+    return 0;
+  }
+  const on = now === 'on';
+  log(`Saving conversations is ${on ? 'on' : 'off'} for ${app} (${file}).`);
+  if (on && readCredentials(dir)?.read_only) {
+    log(
+      `The key installed for the hooks can only read, so nothing is saved until ${app} is installed with a key that can write: install ${app} --login --force`
+    );
+  }
+  if (to === true && !on) {
+    log(
+      'It stays off because the file also has "capture": false, which turns it off in every app. Remove that line first.'
+    );
+    return 1;
+  }
+  return 0;
+}
+
 export interface HooksIo {
   log?: (line: string) => void;
   home?: string;
@@ -1686,6 +1919,9 @@ export async function runHooks(
   }
   if (sub === 'queue') {
     return runQueue(rest, env, home, log);
+  }
+  if (sub === 'saving') {
+    return runSaving(rest, piyapiHome(home, env), log);
   }
   if (sub !== 'test') {
     log(`Unknown hooks command "${sub}".\n\n${HELP}`);

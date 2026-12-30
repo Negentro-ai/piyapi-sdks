@@ -76,6 +76,42 @@ const negations = (words: string[]): number =>
   words.filter((word) => /^(?:not?|never|none|nor|neither|without)$/.test(word)).length;
 
 /**
+ * Whether `text` says `part`: as whole words ("port 8080" does not hold "port 80"), and with no "not" around it in its
+ * clause ("Never deploy on Friday" does not say "deploy on Friday"). 29 Dec 2026.
+ */
+function saysWhole(text: string, part: string): boolean {
+  if (!part) {
+    return true;
+  }
+  const inWord = (char: string | undefined) => char !== undefined && /[\p{L}\p{N}_]/u.test(char);
+  for (let at = text.indexOf(part); at >= 0; at = text.indexOf(part, at + 1)) {
+    const end = at + part.length;
+    if (!inWord(text[at - 1]) && !inWord(text[end])) {
+      const before = /[^,;.!?]*$/.exec(text.slice(0, at))?.[0] ?? '';
+      const after = /^[^,;.!?]*/.exec(text.slice(end))?.[0] ?? '';
+      if (negations(factWords(`${before} ${after}`)) === 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether every name in `dropped` stands letter for letter in `kept`. A name has a digit, an underscore or an inner
+ * capital (PIYAPI_HOOKS_CAPTURE, featureFlag, v1), or is spelled that way in `kept`: there the exact letters matter.
+ */
+function keepsNames(kept: string, dropped: string): boolean {
+  const namesOf = (text: string) => text.match(/[\p{L}\p{N}_]+/gu) ?? [];
+  const all = namesOf(kept);
+  const exact = new Set(all);
+  const cased = new Set(all.filter((w) => /\p{Ll}\p{Lu}/u.test(w)).map((w) => w.toLowerCase()));
+  return namesOf(dropped).every(
+    (w) => exact.has(w) || !(/[\p{N}_]|\p{Ll}\p{Lu}/u.test(w) || cased.has(w.toLowerCase()))
+  );
+}
+
+/**
  * A note with the user's own words after it, unless one of the two already says all of the other: then the fuller one
  * alone (the user's own words when they say the same). The note never fails or shrinks because of the words: they are
  * cut, or left out of a note that has no room for them.
@@ -93,10 +129,13 @@ export function withUserWords(content: string, userSaid: unknown, maxChars: numb
           .trim()
       : '';
   const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
-  if (!said || flat(content).includes(flat(said)) || content.length + said.length + 2 > maxChars) {
+  if (!said || content.length + said.length + 2 > maxChars) {
     return content;
   }
-  if (flat(said).includes(flat(content))) {
+  if (saysWhole(flat(content), flat(said))) {
+    return content;
+  }
+  if (saysWhole(flat(said), flat(content))) {
     return said;
   }
   const note = factWords(content);
@@ -105,10 +144,10 @@ export function withUserWords(content: string, userSaid: unknown, maxChars: numb
     return content; // "please remember that": no fact in it
   }
   if (note.length > 0 && negations(note) === negations(words)) {
-    if (saysAll(words, note)) {
+    if (saysAll(words, note) && keepsNames(said, content)) {
       return said;
     }
-    if (saysAll(note, words)) {
+    if (saysAll(note, words) && keepsNames(content, said)) {
       return content;
     }
   }

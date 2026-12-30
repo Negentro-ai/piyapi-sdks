@@ -10,6 +10,7 @@ const assert = require('assert');
 const http = require('http');
 
 const calls = [];
+let answer = { has_conflicts: false, conflict_count: 0, conflicts: [] };
 
 function startApi() {
   return new Promise((resolve) => {
@@ -26,7 +27,7 @@ function startApi() {
           body: body ? JSON.parse(body) : null,
         });
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ has_conflicts: false, conflict_count: 0, conflicts: [] }));
+        res.end(JSON.stringify(answer));
       });
     });
     server.listen(0, '127.0.0.1', () => resolve(server));
@@ -55,6 +56,7 @@ async function run() {
       limit: 99,
       use_judge: 'false',
       include_shortlisted: true,
+      check_sources: 'true',
       timezone: 'America/New_York',
       end_user_id: 'eu_123',
     });
@@ -68,8 +70,10 @@ async function run() {
       limit: 20,
       use_judge: false,
       include_shortlisted: true,
+      check_sources: true,
       timezone: 'America/New_York',
       end_user_id: 'eu_123',
+      related_limit: 3,
     });
     console.log('  [PASS]');
 
@@ -80,6 +84,21 @@ async function run() {
     const before = calls.length;
     await assert.rejects(() => handleToolCall('check_before_acting', {}));
     assert.strictEqual(calls.length, before);
+    console.log('  [PASS]');
+
+    console.log('Test 4: the reading rule comes with anything unconfirmed, and only then');
+    const rule = async (a) => {
+      answer = a;
+      return JSON.parse(await handleToolCall('check_before_acting', { statement: 'x' }))
+        .how_to_decide;
+    };
+    assert.strictEqual(await rule({ conflicts: [] }), undefined);
+    assert.strictEqual(await rule({ conflicts: [{ grade: 'explicit' }] }), undefined);
+    assert.match(await rule({ conflicts: [{ grade: 'shortlisted' }] }), /ask the user/);
+    assert.match(
+      await rule({ conflicts: [], related: [{ memory_id: 'a' }] }),
+      /ask before you correct it[\s\S]*text_cut/
+    );
     console.log('  [PASS]');
 
     console.log('\n[PASS] ALL CHECK_BEFORE_ACTING TESTS PASSED\n');

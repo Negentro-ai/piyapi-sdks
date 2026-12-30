@@ -2,6 +2,51 @@
 
 Every published version of the PiyAPI client libraries, newest first. Dates are publication dates on npm or PyPI.
 
+## 30 December 2026: a coding agent can set PiyAPI up by itself, sees your approved skills, and knows when a note was corrected
+
+| Package | Version |
+| --- | --- |
+| `@piyapi/mcp-server` | 2.7.0 |
+
+- **When you upgrade:**
+  - `ask_memory` (full profile) always returns one JSON object that starts with `answered`. Without an answer, `reason`
+    says why and `answer` is `null`, unless the answer itself says the memories do not hold it (`reason: "abstained"`).
+    Before, a line of text could come first, so the reply could not be parsed.
+  - When a search or decryption failed and nothing was found, `reason` names the failure (`search_leg_failed:...` or
+    `decrypt`) and a note says that something may still be stored. It looked like "never stored" before, in
+    `get_memory_context` too. The server's own `reason` sentence is in `detail`.
+  - When the answering model was unavailable, the matching memories are in `matching_memories`. They were in `answer`.
+  - Without a model key of your own, the reply holds `context` (each memory once) and `memory_ids`. `systemPrompt`,
+    `userMessage` and `sources`, which repeated the memories, are gone: with two short memories the reply went from
+    5,656 to 873 characters.
+  - The session hooks for Claude Code, Codex and Cursor changed: run `install <app>` again. Codex asks you to trust the
+    changed hooks and one new one, the sixth. Until then your hooks work as before.
+  - A new install for Codex or Cursor saves your conversations only after you say yes. It asks at a terminal; without
+    one, `--yes` included, saving stays off. `--save-conversations` and `--no-save-conversations` answer ahead, and
+    `hooks saving on|off --app codex` changes it later. Hooks you already have go on as they were.
+- **New:**
+  - Copy one prompt into your coding agent and it sets PiyAPI up: it follows https://piyapi.cloud/setup.md, and you
+    approve one sign-in.
+  - `install <app> --login` works for an agent or a script: the first run prints a link and a code and ends with exit
+    code 3, the same command run again collects the key.
+  - `login` makes a key for an app you are building and writes it to `.env`. It refuses a file that git would commit.
+  - `remember "<fact>"` and `recall "<question>"` use your memory from a shell; `--project` is this repository's own.
+  - Agents see the skills you approved. When there is one you let agents be told about, `read_skill` and `report_skill`
+    join the tools, with its name and description. `PIYAPI_MCP_SKILLS=off` shows none, and
+    `PIYAPI_MCP_PROFILE=core,skills` offers all four skill tools at all times.
+  - Search results say which words of a note were corrected and when (`edited_parts`), when a memory has a date of its
+    own (`date`), and when a newer one replaced it (`superseded`).
+  - `store_memory` adds the stored memories nearest to what was saved, so the agent can tell whether one is now out of
+    date. `PIYAPI_MCP_SAVE_CHECK=off` leaves them out.
+  - A memory that names a commit comes with what became of that code: reverted, changed, or still there
+    (`commit_check`). Git on your computer answers it, and nothing is sent to PiyAPI. `PIYAPI_CHECK_COMMITS=off` leaves
+    it out.
+- **Fixed:**
+  - Hooks: when the first save of a very long conversation was interrupted, its old turns could be filed under another
+    project. They no longer are.
+  - An empty answer is `answered: false` with `reason: "empty_answer"`.
+  - A refused API key comes with a hint: use the whole key, check that it was not deleted, and where keys are listed.
+
 ## 27 December 2026: the MCP server starts with five tools and keeps the user's own words
 
 | Package | Version |

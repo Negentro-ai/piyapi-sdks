@@ -151,20 +151,31 @@ async function look(
       ...(last ? { page_token: last.token, ticked: right.map((n) => idOf(last, n)) } : {}),
     },
     { replaySafe: true } // it shows, and changes nothing
-  )) as {
-    items?: Item[];
-    read_as?: string;
-    thing?: string | null;
-    more?: boolean;
-    confirm_token?: string | null;
-  } | null;
+  )) as Found | null;
   if (!res || !Array.isArray(res.items)) {
     throw new Error('This PiyAPI server cannot forget by request yet; nothing was removed.');
   }
+  return found(res, namespace, request, shown);
+}
+
+/** What the server found, as pages show it. */
+interface Found {
+  items?: Item[];
+  read_as?: string;
+  thing?: string | null;
+  more?: boolean;
+  confirm_token?: string | null;
+}
+
+const EVERYTHING =
+  'That asks for everything, and this tool removes single details. Nothing was removed. Ask the user what in particular should go. To delete all of it, they can use "Delete all memories" in the PiyAPI dashboard, under Settings.';
+
+function found(res: Found, namespace: string, request: string, shown: string[]): string {
+  const items = res.items ?? [];
   if (res.read_as === 'everything') {
-    return 'That asks for everything, and this tool removes single details. Nothing was removed. Ask the user what in particular should go. To delete all of it, they can use "Delete all memories" in the PiyAPI dashboard, under Settings.';
+    return EVERYTHING;
   }
-  if (res.items.length === 0 || !res.confirm_token) {
+  if (items.length === 0 || !res.confirm_token) {
     return shown.length > 0
       ? 'No more messages were found. Remove what you chose from the pages before.'
       : `No saved message was found that may state this in namespace "${namespace}". Nothing was removed.`;
@@ -173,7 +184,7 @@ async function look(
     namespace,
     request,
     token: res.confirm_token,
-    ids: [...shown, ...res.items.map((i) => i.id)],
+    ids: [...shown, ...items.map((i) => i.id)],
     until: Date.now() + TOKEN_MS,
   });
   return [
@@ -183,15 +194,40 @@ async function look(
         ]
       : []),
     `These messages may state ${res.thing ? `"${res.thing}"` : 'it'}. Nothing is removed yet. page: ${page}`,
-    show(res.items, shown.length + 1),
+    show(items, shown.length + 1),
     GUIDE,
-    `To remove, after the user's yes: {"page": "${page}", "remove": [{"message": ${shown.length + 1}, "lines": [${res.items[0].lines.find((l) => l.marked)?.line ?? 1}]}]}. Earlier messages keep their numbers.`,
+    `To remove, after the user's yes: {"page": "${page}", "remove": [{"message": ${shown.length + 1}, "lines": [${items[0].lines.find((l) => l.marked)?.line ?? 1}]}]}. Earlier messages keep their numbers.`,
     ...(res.more
       ? [
           `More messages may state it: {"page": "${page}", "right": [numbers of the messages that state it]}. Stop after two pages without one.`,
         ]
       : []),
   ].join('\n\n');
+}
+
+/**
+ * What a save says when the saved text reads like a request to forget and the save removed nothing itself (the
+ * server's `forget_request`, 28 Dec 2026): the first page of memory_forget, or how to ask for one.
+ * @param block The block of the server's answer
+ * @param namespace Where the text was saved
+ */
+export function saidOnSaving(block: unknown, namespace: string): string | undefined {
+  if (!block || typeof block !== 'object') {
+    return undefined;
+  }
+  const { status, request, ...res } = block as Found & { status?: string; request?: string };
+  const asked =
+    'The saved text reads like a request to forget something, and saving it removes nothing.';
+  if (status === 'found' && request) {
+    return `${asked}\n\n${found(res, namespace, request, [])}\n\nWith memory_forget. If nothing was to be forgotten, do nothing.`;
+  }
+  if (status === 'everything') {
+    return `${asked} ${EVERYTHING}`;
+  }
+  const call = JSON.stringify({ request: request ?? "the user's own words", namespace });
+  return status === 'none_found'
+    ? `${asked} No saved message was found that may state it: tell the user so, and ask what is meant.`
+    : `${asked} To see which messages may be meant, call memory_forget: ${call}.`;
 }
 
 async function cut(page: Page, remove: unknown[]): Promise<string> {

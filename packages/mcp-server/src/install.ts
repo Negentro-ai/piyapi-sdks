@@ -35,15 +35,19 @@ import {
 } from './clients.js';
 import {
   backup,
+  configLocations,
   fsReason,
+  cannotWrite,
+  gitExposure,
   isDetected,
   onPath,
   parseJsonObject,
+  readLocation,
   resolvePath,
   writeFile,
 } from './config-files.js';
 import {
-  deviceLogin,
+  apiOrigin,
   DeviceLoginError,
   type DeviceLoginOptions,
   type DeviceLoginResult,
@@ -52,13 +56,19 @@ import {
 export { backup, BACKUPS_KEPT, fsReason, writeFile } from './config-files.js';
 import {
   applyHooks,
+  claudePluginInstalled,
   describeHookPlan,
   HOOK_APPS,
   type HookApp,
   hookNotes,
   type HookPlan,
+  piyapiHome,
   planHooks,
+  savingChoice,
+  savingUnasked,
+  writeSavingChoice,
 } from './hooks.js';
+import { DASHBOARD, EXIT_WAITING, signIn } from './login.js';
 
 export interface InstallArgs {
   /** The first client named (kept for callers that read one). */
@@ -89,6 +99,10 @@ export interface InstallArgs {
   login: boolean;
   /** With --login: ask for a read-only key. */
   readOnly: boolean;
+  /** With --login and no terminal: show the code and wait in one run, instead of ending to be run again. */
+  wait: boolean;
+  /** Whether the session hooks save conversations: --save-conversations / --no-save-conversations. Unset: ask. */
+  saving?: boolean;
   /** Local server: its instructions open with RECALL_RULE (PIYAPI_MCP_RECALL=on). */
   recall: boolean;
 }
@@ -113,6 +127,7 @@ export function parseInstallArgs(argv: string[]): InstallArgs {
     allowKeyInProject: false,
     login: false,
     readOnly: false,
+    wait: false,
     recall: false,
   };
   const value = (i: number, flag: string) => {
@@ -185,6 +200,15 @@ export function parseInstallArgs(argv: string[]): InstallArgs {
       case '--read-only':
         out.readOnly = true;
         break;
+      case '--wait':
+        out.wait = true;
+        break;
+      case '--save-conversations':
+        out.saving = true;
+        break;
+      case '--no-save-conversations':
+        out.saving = false;
+        break;
       case '--recall':
         out.recall = true;
         break;
@@ -207,6 +231,9 @@ export function parseInstallArgs(argv: string[]): InstallArgs {
   if (!/^[A-Za-z0-9_-]{1,40}$/.test(out.name)) {
     throw new Error('--name: letters, digits, "-" and "_" only');
   }
+  if (out.readOnly && out.saving) {
+    throw new Error('--read-only makes a key that cannot save, so leave out --save-conversations');
+  }
   if (out.remote && !/^https?:\/\//.test(out.remote)) {
     throw new Error('--remote must be an http(s) URL ending in /mcp');
   }
@@ -216,10 +243,10 @@ export function parseInstallArgs(argv: string[]): InstallArgs {
 const HELP = `Add PiyAPI memory to an agent app.
 
 Usage:
-  npx -y @piyapi/mcp-server install <client> [options]
-  npx -y @piyapi/mcp-server install <client> <client> ... [options]   several apps, one confirmation
-  npx -y @piyapi/mcp-server install --detect [options]                every app found on this machine
-  npx -y @piyapi/mcp-server install --list
+  npx -y @piyapi/mcp-server@latest install <client> [options]
+  npx -y @piyapi/mcp-server@latest install <client> <client> ... [options]   several apps, one confirmation
+  npx -y @piyapi/mcp-server@latest install --detect [options]                every app found on this machine
+  npx -y @piyapi/mcp-server@latest install --list
 
 The key is read from PIYAPI_API_KEY (export PIYAPI_API_KEY=... first). --api-key also works, but a key on the
 command line is visible to other programs on this machine and stays in your shell history.
@@ -229,6 +256,9 @@ Options:
                       scope; in project scope the file gets a reference to PIYAPI_API_KEY instead.
   --login             No key at hand: sign in on piyapi.cloud with a code (works over SSH and in WSL, the link can be
                       opened on a phone) and use a new key made for this app. One app per install, one key per app.
+                      Run by an agent or a script, it prints the link and the code and ends with exit code 3; after
+                      the person approved, the same command run again finishes the install.
+  --wait              With --login and no terminal: show the code and wait for the approval in one run.
   --read-only         With --login: the new key can search and read, not change anything.
   --profile core|full core (default): 5 memory tools, ~1,000 tokens per turn. full: all 60 tools (~11,200 tokens).
   --recall            Tell the agent to look at memory before it answers or acts: a line in the server's instructions
@@ -244,12 +274,19 @@ Options:
   --force             Replace an existing entry with the same name.
   --detect            Install into every app detected on this machine (config folder or command present).
   --yes, -y           With several apps: apply without asking. Without a terminal, several apps need --yes.
-  --no-hooks          Codex and Cursor: add only the MCP server, not the session hooks (memory at session start,
-                      prompts and replies saved to PiyAPI with secrets redacted). See them: hooks test --app <app>
+  --no-hooks          Codex and Cursor: add only the MCP server, not the session hooks (memory at session start, and
+                      saved conversations when you say yes to that).
+  --save-conversations     The session hooks also save your prompts and the agent's replies to PiyAPI, secrets
+                      redacted. Without this option the installer asks; without a terminal it leaves saving off.
+                      Change it later: hooks saving on|off --app <app>. See what is sent: hooks test --app <app>
+  --no-save-conversations  Do not save conversations, and do not ask.
   --plugin <source>   Claude Code: install the piyapi-memory plugin (MCP server, memory skill, session hooks) from a
                       marketplace source (a PiyAPI checkout's integrations/ folder, or owner/repo), instead of only
                       the MCP server.
 `;
+
+/** The public repository whose root is the piyapi plugin marketplace. */
+const PUBLIC_MARKETPLACE = 'Negentro-ai/piyapi-sdks';
 
 /** Where this package was run from inside a PiyAPI checkout: its integrations/ folder (the plugin marketplace). */
 function localMarketplace(): string | null {
@@ -514,6 +551,19 @@ export function mergeToml(
 }
 
 /** What installing into one client would do, worked out before anything is written. */
+/** Whether an app's session hooks save conversations after this install. */
+interface SavingPlan {
+  on: boolean;
+  /** Write it to ~/.piyapi/hooks.json before the hooks go in. */
+  record: boolean;
+  /** Nobody could be asked, so it is off. */
+  unasked?: boolean;
+  /** true: the person answered just now; false: written down as nobody's answer, so a later install asks. */
+  asked?: boolean;
+  /** ~/.piyapi */
+  dir: string;
+}
+
 type Plan =
   | {
       def: ClientDef;
@@ -526,6 +576,8 @@ type Plan =
       snippet: string;
       /** Codex and Cursor: the session hooks installed with it. */
       hooks?: HookPlan;
+      /** Whether those hooks save conversations, and whether that choice is still to be written down. */
+      saving?: SavingPlan;
       /** Shown before writing (a key going into a file git may commit). */
       warning?: string | null;
     }
@@ -548,33 +600,6 @@ const PROJECT_KEY_REF: Record<string, string> = {
   // mcp.json resolves ${env:NAME} in command, args, env, url and headers (cursor.com/docs/context/mcp).
   cursor: '${env:PIYAPI_API_KEY}',
 };
-
-/** A warning when `file` is tracked by git or not ignored by it (a key there could be committed). */
-function gitExposure(file: string): string | null {
-  // The file's folder may not exist yet: ask git from the nearest one that does.
-  let dir = path.dirname(file);
-  while (!fs.existsSync(dir) && path.dirname(dir) !== dir) {
-    dir = path.dirname(dir);
-  }
-  const git = (a: string[]) => {
-    try {
-      execFileSync('git', ['-C', dir, ...a], { stdio: 'ignore', timeout: 3000 });
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  if (!git(['rev-parse', '--is-inside-work-tree'])) {
-    return null;
-  }
-  if (git(['ls-files', '--error-unmatch', file])) {
-    return `${file} is tracked by git: the key written there will be in your next commit unless you remove it`;
-  }
-  if (!git(['check-ignore', '-q', file])) {
-    return `${file} is not ignored by git: add it to .gitignore so the key is not committed`;
-  }
-  return null;
-}
 
 /**
  * Work out one client's change from the files as they are now. Writes nothing.
@@ -633,6 +658,7 @@ function planOne(
       '--config',
       `api_key=${settings.key}`,
       ...(args.baseUrl ? ['--config', `base_url=${args.baseUrl}`] : []),
+      ...(args.saving === undefined ? [] : ['--config', `capture=${args.saving}`]),
     ];
     const install = [
       'claude',
@@ -727,15 +753,95 @@ function planOne(
   };
 }
 
-/** Ask a yes/no question on the terminal; anything but y/yes is no. */
+/** The person ended a question with Ctrl-C or Ctrl-D: the install stops there. */
+class Stopped extends Error {}
+
+/** Ask a yes/no question on the terminal; anything but y/yes is no. Throws Stopped when it is ended without an answer. */
 async function askYesNo(question: string): Promise<boolean> {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   try {
-    const answer = await new Promise<string>((resolve) => rl.question(question, resolve));
+    const answer = await new Promise<string>((resolve, reject) => {
+      rl.question(question, resolve);
+      // Without this the promise stayed open, and Node ended the command with exit code 0 (29 Dec 2026).
+      rl.once('close', () => reject(new Stopped()));
+    });
     return /^\s*y(es)?\s*$/i.test(answer);
   } finally {
     rl.close();
   }
+}
+
+/**
+ * Decide whether session hooks save conversations. In order: the option given; what ~/.piyapi/hooks.json already says;
+ * hooks the person installed for themselves earlier go on as they were; else the person is asked once, and with nobody to
+ * ask it is off until somebody is. Hooks found in a project do not count as theirs: they come with a clone.
+ * Changes args.saving for Claude Code's plugin (its option is set by the install command).
+ */
+async function planSaving(
+  defs: ClientDef[],
+  args: InstallArgs,
+  home: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  io: InstallIo
+): Promise<Partial<Record<string, SavingPlan>>> {
+  const dir = piyapiHome(home, env);
+  const out: Partial<Record<string, SavingPlan>> = {};
+  const ask: ClientDef[] = [];
+  for (const def of defs) {
+    if (def.id === 'claude-code') {
+      if (
+        args.plugin &&
+        args.saving === undefined &&
+        !(io.claudePluginInstalled ?? (() => claudePluginInstalled(env)))()
+      ) {
+        ask.push(def);
+      }
+      continue;
+    }
+    if (!args.hooks || !(HOOK_APPS as string[]).includes(def.id)) {
+      continue;
+    }
+    const app = def.id as HookApp;
+    const choice = savingChoice(dir, app);
+    const unasked = savingUnasked(dir, app);
+    const said = unasked ? 'unset' : choice;
+    const own = planHooks(app, { scope: 'user', home, cwd, env });
+    const before = !unasked && own.ok && own.config.replaced;
+    if (args.readOnly) {
+      // Such a key cannot save. Written down, so that a full key put there later does not start saving unasked.
+      out[app] = { on: false, record: choice === 'unset' && !before, asked: false, dir };
+    } else if (args.saving !== undefined) {
+      out[app] = { on: args.saving, record: true, dir };
+    } else if (said !== 'unset') {
+      out[app] = { on: said === 'on', record: false, dir };
+    } else if (before) {
+      // They save until now. A project's copy waits for a yes since 2.7.0, so there it is written down.
+      out[app] = { on: true, record: args.scope === 'project', dir };
+    } else {
+      ask.push(def);
+    }
+  }
+  if (ask.length === 0) {
+    return out;
+  }
+  const tty = io.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  const asked = tty && !args.yes && !args.dryRun;
+  const names = ask.map((d) => d.label).join(' and ');
+  const on =
+    asked &&
+    (await (io.confirm ?? askYesNo)(
+      `Also save your ${names} conversations to PiyAPI, so later sessions can recall them? Your prompts and the agent's replies are sent, with secrets redacted. [y/N] `
+    ));
+  for (const def of ask) {
+    if (def.id === 'claude-code') {
+      args.saving = on;
+      out[def.id] = { on, record: false, dir, asked, ...(asked ? {} : { unasked: true }) };
+    } else {
+      out[def.id] = { on, record: true, dir, asked, ...(asked ? {} : { unasked: true }) };
+    }
+  }
+  return out;
 }
 
 interface InstallIo {
@@ -747,7 +853,9 @@ interface InstallIo {
   runCli?: (cmd: string, args: string[]) => void;
   /** Whether a person can answer the confirmation (default: stdin and stdout are terminals). */
   isTTY?: boolean;
-  /** Ask the confirmation (tests answer it). */
+  /** Whether Claude Code already has the plugin (tests answer it). */
+  claudePluginInstalled?: () => boolean | null;
+  /** Ask a yes/no question (tests answer it). */
   confirm?: (question: string) => Promise<boolean>;
 }
 
@@ -762,6 +870,18 @@ export async function runInstall(
   env: NodeJS.ProcessEnv = process.env,
   io: InstallIo = {}
 ): Promise<number> {
+  try {
+    return await install(argv, env, io);
+  } catch (err) {
+    if (err instanceof Stopped) {
+      (io.log ?? console.log)('\nStopped. Nothing was changed.');
+      return 130;
+    }
+    throw err;
+  }
+}
+
+async function install(argv: string[], env: NodeJS.ProcessEnv, io: InstallIo): Promise<number> {
   const log = io.log ?? ((line: string) => console.log(line));
   const home = io.home ?? os.homedir();
   const cwd = io.cwd ?? process.cwd();
@@ -787,6 +907,18 @@ export async function runInstall(
       );
     }
     return 0;
+  }
+  // The sign-in asks the server PIYAPI_BASE_URL names, so the app must use it too: without it in the app's config, the
+  // hosted API was sent another server's key (29 Dec 2026, found on a real server).
+  const envBase = env.PIYAPI_BASE_URL?.trim();
+  if (
+    args.baseUrl === undefined &&
+    !args.remote &&
+    envBase &&
+    apiOrigin(envBase) !== apiOrigin('')
+  ) {
+    args.baseUrl = envBase;
+    log(`Using the PiyAPI server ${envBase} (from PIYAPI_BASE_URL).`);
   }
   const defs: ClientDef[] = [];
   for (const name of args.clients) {
@@ -854,30 +986,105 @@ export async function runInstall(
       cwd,
       env
     );
-    if (preview.kind === 'print' || preview.kind === 'error') {
+    // Said before the sign-in: after it, a refusal would leave a key nobody has.
+    if (preview.kind === 'error') {
+      log(`Not started: ${preview.target}: ${preview.error}.`);
+      return 2;
+    }
+    if (preview.kind === 'cli' && !args.plugin && !args.force) {
+      const there = configLocations(defs[0], { home, cwd, env })
+        .filter((l) => l.scope === 'user')
+        .some((l) => readLocation(l, args.name).entries.some((e) => e.name === args.name));
+      if (there) {
+        log(
+          `Not started: "${args.name}" is already configured in ${defs[0].label}; run again with --force to replace it.`
+        );
+        return 2;
+      }
+    }
+    if (
+      defs[0].id === 'claude-code' &&
+      args.plugin &&
+      !args.force &&
+      (io.claudePluginInstalled ?? (() => claudePluginInstalled(env)))()
+    ) {
+      log(
+        'Not started: the piyapi-memory plugin is already in Claude Code; run again with --force to give it a new key.'
+      );
+      return 2;
+    }
+    if (preview.kind === 'cli' && !io.runCli && !onPath(preview.cmd, env)) {
+      log(
+        `Not started: the ${preview.cmd} command was not found, and ${defs[0].label} is set up with it.`
+      );
+      return 2;
+    }
+    if (preview.kind === 'print') {
       log(
         `${defs[0].label} is configured by hand, so --login has nowhere to save the new key. Create a key under API keys at https://piyapi.cloud, then run: install ${defs[0].id} --api-key <key>`
       );
       return 2;
     }
+    if (preview.kind === 'file') {
+      const files = [
+        preview.target,
+        ...(preview.hooks?.ok
+          ? [
+              preview.hooks.loc.config,
+              preview.hooks.loc.script,
+              path.join(piyapiHome(home, env), 'credentials.json'),
+            ]
+          : []),
+      ];
+      const why = files.map(cannotWrite).find(Boolean);
+      if (why && !args.dryRun) {
+        log(`Not started: ${why}.`);
+        return 2;
+      }
+    }
+    // Asked before the sign-in: a question ended with Ctrl-C after it left a key nobody had.
+    const early = io.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+    if (early && !args.yes && !args.dryRun) {
+      const answered = Object.values(await planSaving(defs, args, home, cwd, env, io)).find(
+        (s) => s?.asked
+      );
+      args.saving = answered ? answered.on : args.saving;
+    }
     if (args.dryRun) {
       log('--login with --dry-run: no sign-in; the config is shown with a placeholder key.');
     } else {
       try {
-        signedIn = await (io.deviceLogin ?? deviceLogin)({
+        const got = await signIn({
           apiUrl: args.baseUrl,
           app: defs[0].id,
           readOnly: args.readOnly,
+          wait: args.wait,
           log,
           env,
+          home,
+          isTTY: io.isTTY,
+          deviceLogin: io.deviceLogin,
         });
+        if (got === 'waiting') {
+          // The person is asked to do something now, so the other question goes with it: one answer, one more run.
+          const open = Object.values(
+            await planSaving(defs, { ...args }, home, cwd, env, { ...io, isTTY: false })
+          ).some((s) => s?.unasked);
+          if (open) {
+            log(
+              `  3. In the same message, ask them whether PiyAPI should also save their ${defs[0].label} conversations, so later sessions can recall them (their prompts and your replies, secrets redacted). Add --save-conversations to the second run for a yes, --no-save-conversations for a no.`
+            );
+          }
+          return EXIT_WAITING;
+        }
+        signedIn = got;
         args.apiKey = signedIn.key;
         // A key that can only read: the hooks recall with it and never capture (they would queue turns forever).
         if (signedIn.scope === 'memory:read') {
           args.readOnly = true;
         }
         log(
-          `Signed in${signedIn.account ? ` as ${signedIn.account}` : ''}: a new ${signedIn.scope === 'memory:read' ? 'read-only ' : ''}key ${signedIn.keyPrefix}… was made for ${defs[0].label}. It is listed under API keys at https://piyapi.cloud, where you can revoke it.`
+          `Signed in${signedIn.account ? ` as ${signedIn.account}` : ''}: a new ${signedIn.scope === 'memory:read' ? 'read-only ' : ''}key ${signedIn.keyPrefix}… was made for ${defs[0].label}. It is listed under API keys at ${signedIn.dashboard ?? DASHBOARD}, where you can revoke it.`
         );
       } catch (err) {
         log(err instanceof DeviceLoginError ? err.message : `Sign-in failed: ${String(err)}`);
@@ -900,17 +1107,29 @@ export async function runInstall(
     );
     return 2;
   }
-  const plan = (def: ClientDef) => planOne(def, args, settings, home, cwd, env);
+  const saving = await planSaving(defs, args, home, cwd, env, io);
+  const plan = (def: ClientDef): Plan => {
+    const p = planOne(def, args, settings, home, cwd, env);
+    return p.kind === 'file' && p.hooks ? { ...p, saving: saving[def.id] } : p;
+  };
+  const sayPluginUnasked = (code: number) => {
+    if (code === 0 && !args.dryRun && saving['claude-code']?.unasked) {
+      log(
+        '- Conversations are not saved, because nobody could be asked. Ask the person; if they want it, they turn on "Save sessions to memory" in the piyapi-memory plugin\'s settings (/plugin in Claude Code).'
+      );
+    }
+    return code;
+  };
   if (defs.length === 1 && !args.detect) {
     const code = installOne(plan(defs[0]), args, apiKey, log, io);
     if (code !== 0 && signedIn) {
       log(
-        `The new key ${signedIn.keyPrefix}… may not have been saved. If ${defs[0].label} does not connect, revoke it under API keys at https://piyapi.cloud and run the command again.`
+        `The new key ${signedIn.keyPrefix}… may not have been saved. If ${defs[0].label} does not connect, revoke it under API keys at ${signedIn.dashboard ?? DASHBOARD} and run the command again.`
       );
     }
-    return code;
+    return sayPluginUnasked(code);
   }
-  return installMany(defs.map(plan), handOnly, args, apiKey, log, io, plan);
+  return sayPluginUnasked(await installMany(defs.map(plan), handOnly, args, apiKey, log, io, plan));
 }
 
 /** One client: the change is made (or shown) at once, as before multi-install existed. */
@@ -957,7 +1176,10 @@ function installOne(
     );
     if (p.hooks) {
       log(
-        `Session hooks (--no-hooks to skip):\n${describeHookPlan(p.hooks)
+        `Session hooks (--no-hooks to skip):\n${[
+          ...describeHookPlan(p.hooks),
+          describeSaving(p.saving),
+        ]
           .map((l) => `  ${l}`)
           .join('\n')}`
       );
@@ -975,6 +1197,13 @@ function installOne(
   return hooksOk ? 0 : 1;
 }
 
+/** The summary's line about saving conversations. */
+function describeSaving(s: SavingPlan | undefined): string {
+  return s?.on
+    ? 'conversations: your prompts and the replies are saved to PiyAPI, secrets redacted'
+    : `conversations: not saved${s?.unasked ? ' (the installer asks on a terminal; --save-conversations turns it on)' : ''}`;
+}
+
 /** Install a plan's session hooks, if it has any. A failure here leaves the MCP entry in place and says so. */
 function writeHooks(p: Extract<Plan, { kind: 'file' }>, log: (line: string) => void): boolean {
   if (!p.hooks) {
@@ -984,12 +1213,30 @@ function writeHooks(p: Extract<Plan, { kind: 'file' }>, log: (line: string) => v
     log(`Session hooks not installed: ${p.hooks.error}`);
     return false;
   }
+  const { app } = p.hooks.loc;
   try {
+    // The choice first: the hooks must never run with saving on before a "no" is written down.
+    if (p.saving?.record) {
+      writeSavingChoice(p.saving.dir, [app], p.saving.on, p.saving.asked !== false);
+    }
     for (const line of applyHooks(p.hooks)) {
       log(line);
     }
-    for (const note of hookNotes(p.hooks.loc.app)) {
+    // A "capture": false for every app in the same file wins over a yes for this one.
+    const on = p.saving
+      ? p.saving.on && ['on', 'unset'].includes(savingChoice(p.saving.dir, app))
+      : true;
+    for (const note of hookNotes(app, on)) {
       log(`- ${note}`);
+    }
+    if (p.saving?.on && !on) {
+      log(
+        `- Conversations are not saved: ${path.join(p.saving.dir, 'hooks.json')} turns that off in every app ("capture": false).`
+      );
+    } else if (p.saving?.unasked) {
+      log(
+        `- Conversations are not saved, because nobody could be asked. Ask the person; if they want it: npx -y @piyapi/mcp-server@latest hooks saving on --app ${app}`
+      );
     }
     return true;
   } catch (err) {
@@ -1007,9 +1254,9 @@ function printPluginHint(
   if (p.def.id !== 'claude-code' || args.plugin) {
     return;
   }
-  const source = localMarketplace() ?? '<a PiyAPI checkout>/integrations';
+  const source = localMarketplace() ?? PUBLIC_MARKETPLACE;
   log(
-    `- Session hooks (memory at session start; sessions saved, secrets redacted) come with the piyapi-memory plugin: install claude-code --plugin ${source} --force. The plugin has its own MCP server, so then remove this one: claude mcp remove ${args.name}`
+    `- Session hooks (memory at session start; conversations saved if you say yes) come with the piyapi-memory plugin: install claude-code --plugin ${source} --force. The plugin has its own MCP server, so then remove this one: claude mcp remove ${args.name}`
   );
 }
 
@@ -1082,7 +1329,9 @@ async function installMany(
       log(
         `${id}${p.replaced ? 'replace' : 'add'} "${args.name}" in ${p.target} ${p.current ? '(a backup is kept)' : '(new file)'}`
       );
-      for (const line of p.hooks ? describeHookPlan(p.hooks) : []) {
+      for (const line of p.hooks
+        ? [...describeHookPlan(p.hooks), ...(p.hooks.ok ? [describeSaving(p.saving)] : [])]
+        : []) {
         log(`${' '.repeat(id.length)}${line}`);
       }
     } else if (p.kind === 'cli') {
@@ -1186,7 +1435,7 @@ async function installMany(
   log(
     failed > 0
       ? `\n${failed} of ${plans.length} apps were not set up; see above.`
-      : `\nDone: ${changes.length} app(s) set up. Check them with: npx -y @piyapi/mcp-server status`
+      : `\nDone: ${changes.length} app(s) set up. Check them with: npx -y @piyapi/mcp-server@latest status`
   );
   return failed > 0 ? 1 : 0;
 }

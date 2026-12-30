@@ -165,7 +165,17 @@ class World {
     this.stored.set(place, at);
     // A repeat must hold what the request before it held (the server knows its windows by their text: a longer or a
     // regrouped one leaves near-duplicates), or its start, when the rest has been marked #nosave since. It may begin
-    // where the server itself said to go on: that is where a window begins.
+    // where the server itself said to go on: that is where a window begins. Words marked #nosave since are left out of
+    // the message they were part of as well: never sending them again counts for more than a near-duplicate (REL-109).
+    const hidden = (tok) => {
+      const of = this.turnOf.get(tok);
+      return Boolean(of && (of.again || of.turn).hidden);
+    };
+    const withoutHidden = (text) =>
+      text
+        .split('\n\n')
+        .filter((p) => !hidden((p.match(/<\d+>/) || [])[0]))
+        .join('\n\n');
     const from = body.message_offset;
     const texts = body.messages.map((m) => m.content);
     for (const tok of texts.join('').match(/<\d+>/g) || []) {
@@ -183,7 +193,11 @@ class World {
       this.parts || requests.some((r) => r.stored < r.texts.length && r.from + r.stored === from);
     for (const r of requests) {
       const repeats =
-        (r.from === from || goesOn) && texts.every((t, i) => t === r.texts[from - r.from + i]);
+        (r.from === from || goesOn) &&
+        texts.every((t, i) => {
+          const before = r.texts[from - r.from + i];
+          return t === before || (before !== undefined && t === withoutHidden(before));
+        });
       if (from < r.from + r.stored && r.from < from + texts.length && !repeats) {
         this.problems.push(
           `${place}: sent ${JSON.stringify(texts)} at ${from} after ${JSON.stringify(r.texts)} at ${r.from}`
@@ -262,6 +276,7 @@ class Session {
         at: fs.statSync(this.file).size,
         after: this.last || 0,
       });
+      this.w.turnOf.get(waited).again = this.turns.at(-1);
       this.write('user', { message: { role: 'user', content: waited } });
       return;
     }
@@ -904,6 +919,16 @@ const FOUND = {
     server('up'),
     ...turn(),
   ],
+  'killed in the first capture of a transcript too large to read whole, after a change of repository':
+    [
+      { ...claude, limit: 2500 },
+      { do: 'prompt', s: 0, long: true, again: true },
+      { do: 'reply', s: 0, silent: true, stop: 'flush', queued: { private: true, long: true } },
+      { do: 'repo', to: 'beta' },
+      { do: 'reply', s: 0, silent: true, stop: 'none' },
+      { do: 'prompt', s: 0, again: true },
+      { do: 'reply', s: 0, silent: true, stop: 'flush', kill: 'each' },
+    ],
   '#nosave after a compaction, in a transcript too large to read whole': [
     { ...claude, limit: 2500 },
     ...times(8, turn),

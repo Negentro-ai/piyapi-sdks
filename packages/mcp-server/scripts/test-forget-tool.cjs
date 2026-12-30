@@ -190,6 +190,50 @@ async function run() {
     assert.strictEqual(calls.length, sent + 1, 'a removal whose answer was lost is not sent again');
     console.log('  [PASS]');
 
+    console.log(
+      'Test 7: a save whose text asks to forget something shows the page, which memory_forget takes'
+    );
+    const memory = { id: '550e8400-e29b-41d4-a716-446655440000', namespace: 'home' };
+    const forget_request = {
+      status: 'found',
+      request: 'Please forget what I earn.',
+      read_as: 'thing',
+      thing: 'what I earn',
+      items: [item('id-d', 'I had coffee.', '*I earn 84,000.')],
+      more: true,
+      confirm_token: 'token-4',
+      next: 'for apps',
+    };
+    const save = async (block) => {
+      answers = [{ memory, ...(block ? { forget_request: block } : {}) }];
+      const text = await handleToolCall('store_memory', { content: 'x', namespace: 'home' });
+      return JSON.parse(text);
+    };
+    const saved = await save(forget_request);
+    assert.strictEqual(saved.id, memory.id);
+    assert.match(saved.forget_request, /saving it removes nothing/);
+    assert.match(saved.forget_request, /\* 2\. I earn 84,000\./);
+    assert.ok(!/token-4|id-d/.test(saved.forget_request), 'no token or id to copy');
+    answers = [{ ...cutAnswer, edited: ['id-d'] }];
+    await call({ page: pageOf(saved.forget_request), remove: [{ message: 1, lines: [2] }] });
+    assert.deepStrictEqual(calls.pop().body, {
+      confirm_token: 'token-4',
+      dry_run: false,
+      forget: [{ id: 'id-d', lines: [2] }],
+    });
+    assert.ok(!('forget_request' in (await save(undefined))));
+    const later = await save({ status: 'not_searched', request: 'Drop my "rent"', next: '' });
+    assert.ok(
+      later.forget_request.includes('{"request":"Drop my \\"rent\\"","namespace":"home"}'),
+      later.forget_request
+    );
+    assert.match(
+      (await save({ status: 'none_found' })).forget_request,
+      /No saved message was found/
+    );
+    assert.match((await save({ status: 'everything' })).forget_request, /asks for everything/);
+    console.log('  [PASS]');
+
     console.log('\n[PASS] ALL MEMORY_FORGET TESTS PASSED\n');
   } finally {
     server.close();

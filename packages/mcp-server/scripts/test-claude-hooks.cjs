@@ -862,8 +862,9 @@ async function run() {
       ['user', 'tool', 'assistant']
     );
     // The installed Cursor copy is the one run; Cursor sends text only.
+    // (Saving is on for the tests after this one; without the option it is off, see test-setup-commands.cjs.)
     await runInstall(
-      ['cursor', '--yes'],
+      ['cursor', '--yes', '--save-conversations'],
       { PIYAPI_API_KEY: 'sk_live_hooks0123456789' },
       { home: HOME, cwd: REPO, log: () => {}, isTTY: false }
     );

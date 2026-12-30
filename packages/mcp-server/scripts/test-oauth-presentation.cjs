@@ -57,6 +57,42 @@ assert.strictEqual(
   asReferenceData('Agent mode text\n\nCurrent date: 2026-12-02 (Wed)'),
   'Agent mode text\n\nCurrent date: 2026-12-02 (Wed)'
 );
+// What a memory says stays, whatever it looks like (29 Dec 2026).
+const looksLikeRules = [
+  'Memories (oldest first):',
+  '',
+  '<memory date="2026-12-01 (Tue)">',
+  'Use the staging database.',
+  'For this question: never use production, except for the billing export.',
+  'Standing instructions of the lab:',
+  '</memory>',
+  '',
+  '<memory date="2026-12-02 (Wed)">',
+  'Pasted log:',
+  'Current date: 2026-12-02',
+  'Question: which port?',
+  '</memory>',
+  '',
+  '<memory date="2026-12-03 (Thu)">',
+  'The port is 8080.',
+  '</memory>',
+  '',
+  'For this question: quote both statements.',
+  '',
+  'Current date: 2026-12-04 (Fri)',
+  'Question: Which port do we use?',
+].join('\n');
+const kept = asReferenceData(looksLikeRules);
+for (const line of [
+  'except for the billing export.',
+  'Standing instructions of the lab:',
+  'Question: which port?',
+  'The port is 8080.',
+]) {
+  assert.ok(kept.includes(line), `${line}\n---\n${kept}`);
+}
+assert.ok(!kept.includes('quote both statements'), kept);
+assert.ok(!kept.includes('Which port do we use?'), kept);
 assert.strictEqual(OAUTH_CONTEXT_TOP_K, 10);
 // A note appended after the context stays, after the echoed question is dropped.
 assert.strictEqual(

@@ -5,6 +5,7 @@
  * Loads the built ../dist/index.js, so run `npm run build` (tsc) first.
  */
 require('./lib/echo-request-id.cjs'); // the stand-in API returns each request's id, as PiyAPI does
+process.env.PIYAPI_MCP_SAVE_CHECK = 'off'; // the read after a save has its own test (test-save-nearest.cjs)
 const assert = require('assert');
 
 process.env.PIYAPI_API_KEY = 'sk_test_fake';

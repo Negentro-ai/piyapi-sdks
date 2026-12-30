@@ -10,6 +10,11 @@
             "command": "node ~/.codex/piyapi/piyapi-hook.cjs session-start --app codex",
             "timeout": 10,
             "statusMessage": "Loading PiyAPI memory"
+          },
+          {
+            "type": "command",
+            "command": "node ~/.codex/piyapi/piyapi-hook.cjs session-skills --app codex",
+            "timeout": 5
           }
         ]
       }

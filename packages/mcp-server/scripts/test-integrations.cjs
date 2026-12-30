@@ -295,6 +295,7 @@ async function run() {
       'group',
       'id',
       'install',
+      'login',
       'name',
       'notes',
       'snippet',
@@ -305,6 +306,8 @@ async function run() {
       assert.ok(['coding', 'personal', 'chat', 'api'].includes(row.group), row.id);
       assert.strictEqual(typeof row.checked, 'boolean');
       assert.strictEqual(typeof row.available, 'boolean');
+      const def = CLIENTS.find((c) => c.id === row.id);
+      assert.strictEqual(row.login, Boolean(def && def.format !== 'print'), row.id);
       assert.ok(row.available || row.install === null, `${row.id}: unavailable but installable`);
       assert.ok(typeof row.notes === 'string' && row.notes.length > 0, `${row.id}: no notes`);
       assert.ok(
@@ -332,6 +335,53 @@ async function run() {
       assert.ok(
         rows.some((r) => r.id === c.id && r.group === c.group),
         `catalogue lacks ${c.id}`
+      );
+
+      // The page a pasted "Copy agent prompt" leads to: every command on it is one this package takes.
+      const { parseInstallArgs } = require('../dist/install.js');
+      const web = path.resolve(__dirname, '..', '..', '..', 'frontend');
+      const setup = fs.readFileSync(path.join(web, 'public', 'setup.md'), 'utf8');
+      const prompt = fs.readFileSync(path.join(web, 'src', 'lib', 'agentPrompt.ts'), 'utf8');
+      assert.ok(prompt.includes('https://piyapi.cloud/setup.md'));
+      const commands = [...`${setup}\n${prompt}`.matchAll(/npx -y (\S+) ([a-z]+)([^`\n']*)/g)];
+      assert.ok(commands.length >= 10, `${commands.length} commands found`);
+      const OPTIONS = {
+        login: ['--file', '--name'],
+        remember: ['--project', '--base-url'],
+        recall: ['--project', '--file', '--namespace'],
+        status: [],
+        hooks: ['--app'],
+      };
+      for (const [line, spec, command, rest] of commands) {
+        // @latest: npx would else start an older copy it has kept, which lacks these commands.
+        assert.strictEqual(spec, '@piyapi/mcp-server@latest', line);
+        if (command === 'install') {
+          const words = rest.trim().split(/\s+/);
+          const args = parseInstallArgs(words.filter((w) => w !== '<app>'));
+          assert.ok(args.help || args.login, line);
+          assert.ok(
+            args.clients.every((c) => CLIENTS.some((d) => d.id === c)),
+            line
+          );
+          continue;
+        }
+        assert.ok(OPTIONS[command], line);
+        for (const [flag] of rest.replace(/"[^"]*"/g, '').matchAll(/--[a-z-]+/g)) {
+          assert.ok(OPTIONS[command].includes(flag), line);
+        }
+      }
+      const named = /`<app>` is one of ([^.]*)\./.exec(setup)[1].match(/[a-z-]+/g);
+      const others = CLIENTS.filter((c) => c.format !== 'print').map((c) => c.id);
+      assert.deepStrictEqual(
+        [...named, 'claude-code', 'codex', 'cursor'].sort(),
+        others.sort(),
+        'the apps that --login can set up'
+      );
+      for (const flag of ['--save-conversations', '--no-save-conversations']) {
+        assert.ok(setup.includes(`\`${flag}\``) && parseInstallArgs(['codex', flag]), flag);
+      }
+      assert.ok(
+        setup.includes(`up to ${require('../dist/login.js').RESUME_WAIT_MS / 1000} seconds`)
       );
     }
     const page = fs.readFileSync(path.resolve(CATALOGUE, '..', '..', 'ConnectAgents.tsx'), 'utf8');

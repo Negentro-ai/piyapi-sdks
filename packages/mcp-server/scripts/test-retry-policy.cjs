@@ -14,6 +14,7 @@
  * Loads the built ../dist, so run `npm run build` (tsc) first.
  */
 require('./lib/echo-request-id.cjs'); // the stand-in API returns each request's id, as PiyAPI does
+process.env.PIYAPI_MCP_SAVE_CHECK = 'off'; // the read after a save has its own test (test-save-nearest.cjs)
 const assert = require('assert');
 
 // A fake key and an unroutable base URL, so nothing real is ever used even if the stub were bypassed.

@@ -12,6 +12,7 @@
  */
 
 import { apiRequest, listIn, PiyAPIError } from './api-client.js';
+import { memoryDates } from './memory-dates.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SEARCH_LIMIT = 10;
@@ -188,6 +189,7 @@ export async function callResearchTool(
         ['topic', meta.topic ?? memory.topic],
         ['created_at', memory.created_at],
         ['updated_at', memory.updated_at],
+        ...Object.entries(memoryDates(memory, memory, true)),
       ];
       for (const [key, value] of fields) {
         if (value !== undefined && value !== null && value !== '') {

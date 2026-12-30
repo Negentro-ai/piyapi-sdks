@@ -34,9 +34,11 @@ git -C "$src" archive "$commit" "${paths[@]}" | tar -x -C "$tmp"
 
 for path in "${paths[@]}"; do
   mkdir -p "$mirror/$path"
+  # --checksum: by size and time alone, a version bump of the same length ("2.6.0" to "2.7.0") written in the same
+  # second is skipped, and the mirror kept the old package.json (28 Dec 2026).
   # Local build and test output is not in the archive; keep it rather than deleting it. Engineering notes
   # (MEMORY_*.md) stay in PiyAPI.
-  rsync -a --delete --exclude node_modules --exclude dist --exclude .venv --exclude __pycache__ \
+  rsync -a --checksum --delete --exclude node_modules --exclude dist --exclude .venv --exclude __pycache__ \
     --exclude .pytest_cache --exclude 'MEMORY_*.md' --exclude output "$tmp/$path/" "$mirror/$path/"
 done
 

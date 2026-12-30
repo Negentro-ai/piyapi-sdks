@@ -79,6 +79,7 @@ async function main() {
       keyPrefix: 'sk_live_aaaaaaaa',
       scope: 'memory:read memory:write memory:delete',
       account: 'pi***@example.com',
+      dashboard: 'https://piyapi.cloud',
     });
     assert.strictEqual(calls[0].url, 'https://api.example.test/oauth/device_authorization');
     assert.deepStrictEqual(calls[0].body, {
@@ -275,7 +276,7 @@ async function main() {
     const { fetch } = scriptedFetch([started, limit]);
     await assert.rejects(
       deviceLogin({ fetch, sleep: async () => {}, open: () => {}, log: () => {} }),
-      (e) => e.code === 'access_denied' && /maximum number of API keys/.test(e.message)
+      (e) => e.code === 'no_key' && /maximum number of API keys/.test(e.message)
     );
   }
   // Server errors are retried three times, then reported.

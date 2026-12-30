@@ -8,14 +8,14 @@
 # (a load balancer or reverse proxy) and set PIYAPI_MCP_ALLOWED_HOSTS to the public host name.
 # PORT selects HTTP mode and its port (platforms such as Cloud Run set it).
 
-FROM node:20-alpine AS build
+FROM node:24-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json tsconfig.json ./
 RUN npm ci
 COPY src ./src
 RUN npm run build && npm prune --omit=dev
 
-FROM node:20-alpine
+FROM node:24-alpine
 WORKDIR /app
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \

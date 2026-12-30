@@ -37,7 +37,7 @@ export function noModelAnswerReasons(result: unknown): string[] {
 }
 
 /**
- * The line put before ask_memory's JSON when no model answered, or null.
+ * The note in ask_memory's JSON when no model answered, or null.
  * @param result The /ask response
  */
 export function noModelAnswerNote(result: unknown): string | null {
@@ -45,7 +45,7 @@ export function noModelAnswerNote(result: unknown): string | null {
   if (!reasons.length) return null;
   return (
     `Note: PiyAPI's answering model did not answer this question (${reasons.join(', ')}). ` +
-    'The "answer" field below lists the stored memories that match the question; it is not an answer.'
+    '"matching_memories" lists the stored memories that match the question; it is not an answer.'
   );
 }
 
@@ -67,8 +67,102 @@ export function isOwnKeyRequired(err: unknown): boolean {
   return /BYOK_NOT_CONFIGURED|own (LLM|model) provider key/i.test(text);
 }
 
-/** The line put before the memory context ask_memory returns in place of an answer (isOwnKeyRequired). */
+/** The note in what ask_memory returns in place of an answer (isOwnKeyRequired). */
 export const OWN_KEY_CONTEXT_NOTE =
   'Note: this PiyAPI account writes answers only with its own model provider key, and none is set, so no answer ' +
-  'was written. Below is the memory context relevant to the question (the same as get_memory_context returns), ' +
-  'for the calling model to answer from.';
+  'was written. This result holds the memory context relevant to the question (the same as get_memory_context ' +
+  'returns), for the calling model to answer from. A key can be added on the BYOK page of piyapi.cloud, or as ' +
+  'PIYAPI_PROVIDER_KEY where this server runs.';
+
+type Fields = Record<string, unknown>;
+
+/**
+ * The degraded reasons that mean part of the memories was not searched or could not be read. A reply that found
+ * nothing is then an outage, not "you never said it".
+ * @param result The /ask response
+ */
+export function searchFailureReasons(result: unknown): string[] {
+  const r = (result && typeof result === 'object' ? result : {}) as Fields;
+  if (r.degraded !== true || typeof r.degradedReason !== 'string') return [];
+  return r.degradedReason
+    .split(';')
+    .map((x) => x.trim())
+    .filter((x) => x === 'decrypt' || x.startsWith('search_leg_failed'));
+}
+
+/** The note when nothing was found and part of the search failed (searchFailureReasons). */
+export const SEARCH_FAILED_NOTE =
+  'Note: part of the memory search failed, so finding nothing here does not show that nothing is stored. The same ' +
+  'question may be answered later.';
+
+/**
+ * ask_memory's result for an /ask response: `answered` first, on every reply, so a program can test that one field.
+ * False when no model answered (`answer` is then null, and the memories the server listed there are in
+ * `matching_memories`), when the answer says the memories do not hold it (`reason: 'abstained'`; its text stays), when
+ * nothing was found while part of the search failed (`reason` is the server's degradedReason, with a note) and when
+ * there is no answer text (`reason: 'empty_answer'`). The server's own `reason`, a sentence some refusals carry, moves to
+ * `detail`.
+ * Until 28 Dec 2026 a line of text came before the JSON when no model answered, so a program that parsed the result
+ * got nothing and took it for an empty answer.
+ * @param result The /ask response
+ */
+export function askResult(result: unknown): Fields {
+  const r = (
+    result && typeof result === 'object' && !Array.isArray(result) ? result : {}
+  ) as Fields;
+  const abstained = r.abstained === true || r.abstention === true;
+  const note = noModelAnswerNote(r);
+  if (note) {
+    const { answer, ...rest } = r;
+    return {
+      answered: false,
+      reason: noModelAnswerReasons(r).join(';'),
+      note,
+      answer: null,
+      matching_memories: answer ?? null,
+      ...rest,
+    };
+  }
+  if (abstained) {
+    const { reason: detail, ...rest } = r;
+    const failed = searchFailureReasons(r);
+    return {
+      answered: false,
+      reason: failed.length ? failed.join(';') : 'abstained',
+      ...(failed.length ? { note: SEARCH_FAILED_NOTE } : {}),
+      ...(detail === undefined ? {} : { detail }),
+      ...rest,
+    };
+  }
+  if (typeof r.answer !== 'string' || !r.answer.trim())
+    return { answered: false, reason: 'empty_answer', ...r };
+  return { answered: true, ...r };
+}
+
+/**
+ * ask_memory's result when the account has no model key to answer with: the memory context once, and which memories
+ * it came from. The /ask response repeats every memory in `userMessage`, `context` and `sources`, and the host pays
+ * for each copy.
+ * @param response The context-only /ask response
+ * @param context Its text, as get_memory_context returns it
+ */
+export function ownKeyContextResult(response: unknown, context: string): Fields {
+  const r = (response && typeof response === 'object' ? response : {}) as Fields;
+  const ids = (Array.isArray(r.sources) ? r.sources : [])
+    .map((s) => (s && typeof s === 'object' ? (s as Fields) : {}))
+    .map((s) => s.id ?? s.memoryId ?? s.memory_id)
+    .filter((id): id is string => typeof id === 'string');
+  return {
+    answered: false,
+    reason: 'own_model_key_required',
+    note: OWN_KEY_CONTEXT_NOTE,
+    answer: null,
+    context,
+    memory_ids: [...new Set(ids)],
+    ...(typeof r.abstained === 'boolean' ? { abstained: r.abstained } : {}),
+    ...(typeof r.abstain === 'boolean'
+      ? { abstain: r.abstain, abstain_reason: r.abstain_reason ?? null }
+      : {}),
+    ...(r.degraded === true ? { degraded: true, degradedReason: r.degradedReason ?? null } : {}),
+  };
+}

@@ -17,6 +17,8 @@
  * Auth: PIYAPI_API_KEY environment variable
  */
 
+import { homedir } from 'node:os';
+
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -41,13 +43,17 @@ import {
 } from './api-client.js';
 import { isLoopbackHost, startHttpServer, type CallerContext } from './http.js';
 import { RECALL_RULE } from './clients.js';
+import { commitsNote, withCommitChecks } from './commit-check.js';
 import { runInstall } from './install.js';
+import { runLogin } from './login.js';
+import { runMemoryCommand } from './memory-commands.js';
+import { lastEdit, memoryDates, staysReplaced, whichIsCurrent } from './memory-dates.js';
 import { runStatus } from './status.js';
-import { runHooks } from './hooks.js';
+import { piyapiHome, repositoryNamespaces, runHooks } from './hooks.js';
 import { packageVersion } from './version.js';
 import { oauthConfigFromEnv } from './oauth.js';
 import { callResearchTool, RESEARCH_TOOLS, RESEARCH_TOOL_NAMES } from './research-tools.js';
-import { FORGET_TOOL, forgetTool } from './forget.js';
+import { FORGET_TOOL, forgetTool, saidOnSaving } from './forget.js';
 import { LOOK_TOOL, lookAtPicture, picturesNote } from './look.js';
 import { asReferenceData, OAUTH_CONTEXT_TOP_K } from './oauth-presentation.js';
 import { restrictedDataKind } from './restricted-data.js';
@@ -62,15 +68,43 @@ import {
   getSkillPrompt,
   listSkillPrompts,
   readSkillResource,
-  SKILL_RESOURCE_TEMPLATE,
+  SKILL_RESOURCE_TEMPLATES,
   skillRefFromUri,
 } from './skills-prompts.js';
-import { isOwnKeyRequired, noModelAnswerNote, OWN_KEY_CONTEXT_NOTE } from './degraded.js';
+import {
+  fetchOffer,
+  inTime,
+  SKILL_REMINDER,
+  skillNamespaces,
+  withOffer,
+  type SkillOffer,
+} from './skill-offer.js';
+import { callSkillTool, SKILL_TOOL_NAMES, SKILL_TOOLS } from './skill-tools.js';
+import {
+  askResult,
+  isOwnKeyRequired,
+  ownKeyContextResult,
+  SEARCH_FAILED_NOTE,
+  searchFailureReasons,
+} from './degraded.js';
 import { reportingIgnored } from './ignored-arguments.js';
 import { addSearchLine, withSearchLine } from './search-line.js';
 import { withUserWords } from './user-words.js';
 
 // ─── Input Validation ────────────────────────────────────────────────
+
+/**
+ * `forget_request` of a save, as the model reads it: what to do about a saved text that asks to forget something.
+ * @param saved The server's answer, or one item of a batch's
+ * @param namespace Where it was saved
+ */
+function forgetField(saved: unknown, namespace: unknown): { forget_request?: string } {
+  const text = saidOnSaving(
+    (saved as { forget_request?: unknown } | null)?.forget_request,
+    String(namespace ?? 'default')
+  );
+  return text ? { forget_request: text } : {};
+}
 
 /**
  * A tool or resource result as text: compact JSON, no indentation. Pretty-printing (2-space indent) cost 15-30% more
@@ -102,6 +136,132 @@ function storeMessage(
       return 'Memory stored, but replacing the earlier memories failed. Retry the replacement only; saving again would make a duplicate';
     default:
       return 'Memory stored; whether the earlier memories were replaced is not confirmed (the server did not say)';
+  }
+}
+
+/** Nearest unflagged memories asked for with check_before_acting: the outdated note was among the 3 nearest in 78 of 80. */
+const CHECK_RELATED = 3;
+
+/**
+ * How the caller's model should read what the check did not confirm. The test it states was measured on 80 corrected
+ * and 120 harmless findings (benchmarks/real_use/cards_unprompted/RESULTS_SECOND.md, 28 Dec 2026).
+ */
+const CHECK_HOW_TO_DECIDE =
+  'Nothing under "shortlisted" or "related" is confirmed; most of the time none is affected. Compare each with the ' +
+  'statement as both are written. It is out of date only if all three hold: (1) the memory itself says what it is about; ' +
+  '(2) the statement is about that same thing: same product, test, version, setting, group and quantity (a shared word, ' +
+  'number or topic is not enough); (3) both cannot be true at the same time, or the statement says the matter has changed. ' +
+  'If all three hold, tell the user which memory it is and what changed, and ask before you correct it, unless the user ' +
+  'already told you to correct it. To correct it, use update_memory and keep its other facts. A text with text_cut is only ' +
+  'a part of the memory: read the whole memory before you change it. If you are not sure, ask the user and change ' +
+  'nothing.';
+
+/**
+ * The check's answer with the reading rule beside anything unconfirmed.
+ * @param answer POST /check answer
+ */
+function checkReply(answer: unknown): unknown {
+  const a = answer as { conflicts?: Array<{ grade?: string }>; related?: unknown[] } | null;
+  if (!a || typeof a !== 'object') {
+    return answer;
+  }
+  const unconfirmed =
+    (Array.isArray(a.conflicts) && a.conflicts.some((c) => c?.grade === 'shortlisted')) ||
+    (Array.isArray(a.related) && a.related.length > 0);
+  return unconfirmed ? { how_to_decide: CHECK_HOW_TO_DECIDE, ...a } : answer;
+}
+
+/** After a save: at most this many notes, none less similar than this, no text longer, no longer wait. */
+const SAVE_NEAREST = 3;
+const SAVE_NEAREST_MIN_SIMILARITY = 0.2;
+const SAVE_NEAREST_TEXT_MAX = 600;
+const SAVE_NEAREST_TIMEOUT_MS = 2500;
+const CHECK_STATEMENT_MAX = 4000;
+/** Batches up to this size are an agent's own notes and get the nearest notes per item; larger ones are imports. */
+const SAVE_NEAREST_BATCH_MAX = 10;
+
+interface NearNote {
+  memory_id?: string;
+  text?: string;
+  text_cut?: boolean;
+  date?: string | null;
+  writer_type?: string;
+  similarity?: number;
+}
+
+/** Whether a stored text is the saved one again, or a part of it (a long save is stored in parts with their own ids). */
+function isPartOfSave(saved: string, text: string): boolean {
+  const flat = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+  const whole = flat(saved);
+  const part = flat(text);
+  // A passage of several sentences may join them differently, so its beginning is compared.
+  return whole.includes(part) || (part.length > 100 && whole.includes(part.slice(0, 100)));
+}
+
+interface NearestNotes {
+  how_to_decide?: string;
+  related?: NearNote[];
+}
+
+/**
+ * The stored memories nearest to what was just saved, with the reading rule, for the caller's own model to notice one
+ * that is now out of date. Models do not ask by themselves: offered check_before_acting, Haiku called it on 2 of 90
+ * saves; with the notes in the save's answer it raised most outdated ones
+ * (benchmarks/real_use/cards_unprompted/RESULTS_DEFAULT.md, 29 Dec 2026). One read, no model call of ours. The save is
+ * already done: whatever goes wrong here (no read scope, an older server, a slow search) leaves the answer as it was.
+ * PIYAPI_MCP_SAVE_CHECK=off turns it off.
+ * @param statement The text the caller saved
+ * @param savedIds The new memories, those of the same batch included (their copies are no neighbours)
+ * @param scope Namespace and end user of the save
+ */
+async function nearestAfterSave(
+  statement: string,
+  savedIds: readonly string[],
+  scope: { namespace: unknown; end_user_id?: string }
+): Promise<NearestNotes> {
+  if (process.env.PIYAPI_MCP_SAVE_CHECK?.trim().toLowerCase() === 'off') {
+    return {};
+  }
+  try {
+    const answer = (await apiRequest(
+      'POST',
+      '/check',
+      {
+        statement: statement.slice(0, CHECK_STATEMENT_MAX),
+        ...(typeof scope.namespace === 'string' ? { namespace: scope.namespace } : {}),
+        ...(scope.end_user_id ? { end_user_id: scope.end_user_id } : {}),
+        include_shortlisted: false,
+        // One more than shown for each new memory that may come back, at most what /check gives.
+        related_limit: Math.min(5, SAVE_NEAREST + savedIds.length),
+      },
+      { timeoutMs: SAVE_NEAREST_TIMEOUT_MS, skipRetry: true }
+    )) as { conflicts?: NearNote[]; related?: NearNote[] } | null;
+    // An older server knows no `related`: nothing to add.
+    if (!Array.isArray(answer?.related)) {
+      return {};
+    }
+    const related = [...(answer.conflicts ?? []), ...answer.related]
+      .filter(
+        (n) =>
+          typeof n.text === 'string' &&
+          !savedIds.includes(n.memory_id ?? '') &&
+          !isPartOfSave(statement, n.text) &&
+          (n.similarity ?? 0) >= SAVE_NEAREST_MIN_SIMILARITY
+      )
+      .slice(0, SAVE_NEAREST)
+      .map((n) => {
+        const cut = n.text_cut === true || n.text!.length > SAVE_NEAREST_TEXT_MAX;
+        return {
+          memory_id: n.memory_id,
+          text: n.text!.slice(0, SAVE_NEAREST_TEXT_MAX),
+          ...(cut ? { text_cut: true } : {}),
+          date: n.date,
+          writer_type: n.writer_type,
+        };
+      });
+    return related.length > 0 ? { how_to_decide: CHECK_HOW_TO_DECIDE, related } : {};
+  } catch {
+    return {};
   }
 }
 
@@ -1066,7 +1226,8 @@ const TOOLS = [
   {
     name: 'ask_memory',
     description:
-      'Ask a question against stored memories. Returns AI answer with source citations.' +
+      "Ask a question against stored memories. Returns an answer with source citations, written by the account's own " +
+      'model provider key. Without such a key it returns answered: false and the matching memory context.' +
       REFERENCE_DATA_NOTE,
     inputSchema: {
       type: 'object' as const,
@@ -1655,8 +1816,9 @@ const TOOLS = [
     name: 'check_before_acting',
     description:
       'Check a proposed action or statement against all stored history in the namespace before acting or writing. ' +
-      'Returns contradicting or superseded memories with their text, date, writer_type (user vs agent), ' +
-      'superseded_by, current_value, and receipt_id. Read-only.' +
+      'Returns confirmed conflicts (grade explicit or judged), look-alikes that may be no conflict (grade shortlisted) ' +
+      'and the nearest other memories (related), with date, writer_type, superseded_by and current_value, ' +
+      'and how to tell which one is really out of date. Read-only.' +
       REFERENCE_DATA_NOTE,
     inputSchema: {
       type: 'object' as const,
@@ -1676,6 +1838,11 @@ const TOOLS = [
           type: 'boolean',
           description:
             'Include candidates the model-free shortlist flagged but no judge confirmed, graded "shortlisted" (default: true)',
+        },
+        check_sources: {
+          type: 'boolean',
+          description:
+            'Also ask Jira, GitHub, Notion or Slack what an imported match says now (default: false; at most three matches, some seconds): source_check on the conflict',
         },
         timezone: {
           type: 'string',
@@ -1980,6 +2147,9 @@ for (const tool of [...TOOLS, ...BRANCH_TOOLS] as Array<{
  *   PIYAPI_MCP_PROFILE=research    search and fetch only (ChatGPT deep research; research-tools.ts)
  *   PIYAPI_MCP_PROFILE=core,research   profiles combine
  *   PIYAPI_MCP_PROFILE=full,branches   adds the experimental branch_* tools (BRANCH_TOOLS) and their prompt
+ *   PIYAPI_MCP_PROFILE=core,skills     adds suggest_skill, read_skill, skill_task and report_skill (skill-tools.ts);
+ *                                  read_skill and report_skill are there without it once the user has a skill that
+ *                                  agents may be told about (skill-offer.ts)
  *   PIYAPI_MCP_TOOLS=a,b,c         an explicit list (takes precedence over the profile)
  *   PIYAPI_MCP_SCHEMAS=full|lean   full or lean parameter lists (default: lean for the core profile and explicit
  *                                  lists, full for the full profile)
@@ -2043,7 +2213,7 @@ function leanSchema<T extends { name: string; inputSchema: Record<string, unknow
   return { ...tool, inputSchema: { ...tool.inputSchema, properties: kept, required } };
 }
 
-const PROFILES = ['core', 'research', 'full', 'branches'];
+const PROFILES = ['core', 'research', 'full', 'branches', 'skills'];
 
 /** The known profiles PIYAPI_MCP_PROFILE names, or the default. */
 function chosenProfiles(): string[] {
@@ -2071,8 +2241,8 @@ function useLeanSchemas(): boolean {
   return profiles.includes('core') && !profiles.includes('full');
 }
 
-/** Every tool this server can offer: TOOLS plus the opt-in search and fetch and the experimental branch tools. */
-const ALL_TOOLS = [...TOOLS, ...RESEARCH_TOOLS, ...BRANCH_TOOLS] as typeof TOOLS;
+/** Every tool this server can offer: TOOLS plus the opt-in ones (search and fetch, skills, experimental branches). */
+const ALL_TOOLS = [...TOOLS, ...RESEARCH_TOOLS, ...BRANCH_TOOLS, ...SKILL_TOOLS] as typeof TOOLS;
 
 function selectActiveTools(): typeof TOOLS {
   const explicit = (process.env.PIYAPI_MCP_TOOLS || '')
@@ -2107,6 +2277,8 @@ function selectActiveTools(): typeof TOOLS {
       TOOLS.forEach((tool) => names.add(tool.name));
     } else if (profile === 'branches') {
       BRANCH_TOOLS.forEach((tool) => names.add(tool.name));
+    } else if (profile === 'skills') {
+      SKILL_TOOL_NAMES.forEach((name) => names.add(name));
     }
   }
   return ALL_TOOLS.filter((tool) => names.has(tool.name));
@@ -2116,6 +2288,25 @@ const ACTIVE_TOOLS = (
   useLeanSchemas() ? selectActiveTools().map(leanSchema) : selectActiveTools()
 ).map(withSearchLine);
 const ACTIVE_TOOL_NAMES = new Set(ACTIVE_TOOLS.map((tool) => tool.name));
+
+/** Over HTTP the folder this server runs in is not its callers' project. */
+let servesOverHttp = false;
+let ownNamespaces: string[] | undefined;
+/** Where the skills shown to this server's agent are kept (PIYAPI_MCP_SKILLS); null: they are not shown. */
+const skillsFrom = (): string[] | null =>
+  skillNamespaces(process.env.PIYAPI_MCP_SKILLS, () => {
+    if (servesOverHttp) {
+      return [];
+    }
+    ownNamespaces ??= repositoryNamespaces(process.cwd(), piyapiHome(homedir(), process.env));
+    return ownNamespaces;
+  });
+/** Whether approved skills join the tools by themselves: not to a list or a profile that was chosen without them. */
+const SHOWS_SKILLS =
+  skillNamespaces(process.env.PIYAPI_MCP_SKILLS, () => []) !== null &&
+  ((process.env.PIYAPI_MCP_TOOLS || '').trim()
+    ? ACTIVE_TOOL_NAMES.has('read_skill')
+    : chosenProfiles().some((profile) => ['core', 'full', 'skills'].includes(profile)));
 
 /** Tools an OAuth `memory:delete` grant unlocks; other destructive tools change content and need `memory:write`. */
 const DELETE_TOOLS = new Set([
@@ -2139,6 +2330,10 @@ function toolScope(name: string): string | null {
   }
   if (DESTRUCTIVE_TOOLS.has(name) || ADDITIVE_TOOLS.has(name)) {
     return 'memory:write';
+  }
+  if (SKILL_TOOL_NAMES.has(name)) {
+    const readOnly = SKILL_TOOLS.find((tool) => tool.name === name)?.annotations.readOnlyHint;
+    return readOnly ? 'memory:read' : 'memory:write';
   }
   return null;
 }
@@ -2323,6 +2518,10 @@ function abstainFields(r: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
+/** What a tool says when a context-only /ask answer fails isMemoryContext. */
+const NO_CONTEXT_ERROR =
+  'The answer held no memory context, so it is probably not from PiyAPI. Nothing is known about whether a memory exists; check PIYAPI_BASE_URL.';
+
 /** Whether an /ask answer holds a context at all (one may be empty), not some other server's JSON. */
 function isMemoryContext(result: unknown): boolean {
   if (!result || typeof result !== 'object') {
@@ -2365,7 +2564,12 @@ function memoryContextText(result: unknown): string {
           : toText(result);
   const notes: string[] = [];
   if (r.abstained === true) {
-    notes.push('No stored memory matched this question.');
+    // Nothing found while a search was down is not "never stored".
+    notes.push(
+      searchFailureReasons(r).length
+        ? SEARCH_FAILED_NOTE
+        : 'No stored memory matched this question.'
+    );
   } else if (r.abstain_reason === 'LOW_CONFIDENCE_MATCH') {
     // The context stays: the signal is advisory (see LOW_CONFIDENCE_NOTE).
     notes.push(LOW_CONFIDENCE_NOTE);
@@ -2546,6 +2750,9 @@ function handleToolCall(
 }
 
 async function runTool(name: string, args: Record<string, unknown>): Promise<string> {
+  if (SKILL_TOOL_NAMES.has(name)) {
+    return callSkillTool(name, args, () => skillsFrom() ?? []);
+  }
   switch (name) {
     // ── Memory CRUD ────────────────────────────────────────────────────
 
@@ -2604,6 +2811,14 @@ async function runTool(name: string, args: Record<string, unknown>): Promise<str
       if (typeof memory.id !== 'string') {
         throw notConfirmed('the save', 'memory id');
       }
+      // A save that says itself what it replaces has already done this work.
+      const nearest =
+        body.replaces === undefined
+          ? await nearestAfterSave(content, [memory.id], {
+              namespace: body.namespace,
+              end_user_id: endUserArg(args) ?? defaultEndUserId(),
+            })
+          : {};
       return toText({
         id: memory.id,
         namespace: memory.namespace,
@@ -2614,6 +2829,7 @@ async function runTool(name: string, args: Record<string, unknown>): Promise<str
         ...((result as Record<string, unknown>).replaced
           ? { replaced: (result as Record<string, unknown>).replaced }
           : {}),
+        ...forgetField(result, memory.namespace),
         // A project label is metadata, not a place: say where the note went, since a repository's startup recall reads
         // its own namespace (the hooks' "PiyAPI memory for this repository is in namespace ..." line).
         ...(args.project && !getString(args, 'namespace', 'namespace', false)
@@ -2625,6 +2841,7 @@ async function runTool(name: string, args: Record<string, unknown>): Promise<str
           body.replaces !== undefined,
           (result as Record<string, unknown>).replaced as Record<string, unknown> | undefined
         ),
+        ...nearest,
       });
     }
 
@@ -2742,6 +2959,7 @@ async function runTool(name: string, args: Record<string, unknown>): Promise<str
           ? { confirmed: false, ...(differs.length ? { not_applied: differs } : {}) }
           : {}),
         message,
+        ...(body.content !== undefined ? staysReplaced(memory) : {}),
       });
     }
 
@@ -2755,15 +2973,19 @@ async function runTool(name: string, args: Record<string, unknown>): Promise<str
           'The answer held no memory, so it is probably not from PiyAPI. Nothing is known about this memory; check PIYAPI_BASE_URL.'
         );
       }
+      const meta = (memory.metadata as Record<string, unknown> | null) ?? {};
+      const [{ commit_check }] = await withCommitChecks([refsOf(meta)], () => memory.content);
       return toText({
         id: memory.id,
         content: memory.content,
         namespace: memory.namespace,
         tags: memory.tags,
         metadata: memory.metadata,
+        ...(commit_check ? { commit_check } : {}),
         importance_score: memory.importance_score,
         created_at: memory.created_at,
         updated_at: memory.updated_at,
+        ...memoryDates(memory, memory, true),
         processing: withProcessingNote(processingOf(memory)),
       });
     }
@@ -2876,6 +3098,7 @@ async function runTool(name: string, args: Record<string, unknown>): Promise<str
         // server left a memory out of.
         complete: from === 0 && memories.length >= total,
         ...(next > from && next < total ? { next_offset: next } : {}),
+        ...whichIsCurrent(memories, true, true),
         memories: memories.map((m) => {
           const rawContent = m.content;
           const meta = (m.metadata as Record<string, unknown>) || {};
@@ -2891,9 +3114,7 @@ async function runTool(name: string, args: Record<string, unknown>): Promise<str
             importance_score: m.importance_score,
             created_at: m.created_at,
             // A list holds outdated memories too; without a word on it they read as current.
-            ...(m.is_deprecated === true || meta.is_deprecated === true
-              ? { superseded: true }
-              : {}),
+            ...memoryDates(m, m, true),
             processing: processingOf(m),
           };
         }),
@@ -2957,14 +3178,39 @@ async function runTool(name: string, args: Record<string, unknown>): Promise<str
       if (!Array.isArray(r.successful) && !Array.isArray(r.failed)) {
         throw notConfirmed('the saves', 'list of saved memories');
       }
+      const saved = r.successful || [];
+      const savedIds = saved.map((m: any) => String(m.id));
+      const nearest =
+        saved.length <= SAVE_NEAREST_BATCH_MAX
+          ? await Promise.all(
+              saved.map((m: any): NearestNotes | Promise<NearestNotes> => {
+                // Whose note it is comes from what was sent: without it the search would cover every end user. The
+                // same text sent for two people cannot be told apart in the answer, so it gets no neighbours.
+                const sent = memories.filter((x: any) => x.content === m.content);
+                const owners = new Set(
+                  sent.map((x: any) => `${x.namespace ?? ''}\n${x.metadata?.end_user_id ?? ''}`)
+                );
+                if (owners.size !== 1 || sent.some((x: any) => x.replaces !== undefined)) {
+                  return {};
+                }
+                return nearestAfterSave(m.content, savedIds, {
+                  namespace: m.namespace ?? sent[0].namespace,
+                  end_user_id: sent[0].metadata?.end_user_id,
+                });
+              })
+            )
+          : [];
       return toText({
-        created: (r.successful || []).map((m: any) => ({
+        created: saved.map((m: any, i: number) => ({
           id: m.id,
           content: typeof m.content === 'string' ? m.content.substring(0, 200) : '',
           namespace: m.namespace,
           created_at: m.created_at,
           processing: processingOf(m),
+          ...forgetField(m, m.namespace),
+          ...(nearest[i]?.related ? { related: nearest[i].related } : {}),
         })),
+        ...(nearest.some((n) => n.related) ? { how_to_decide: CHECK_HOW_TO_DECIDE } : {}),
         failed_count: (r.failed || []).length,
         // Which ones and why, so that only those are sent again (DX-29). `index`: the place in `memories`, from 0.
         ...(r.failed?.length
@@ -3052,43 +3298,53 @@ async function runTool(name: string, args: Record<string, unknown>): Promise<str
               ),
             }
           : {}),
-        results: results.map((r) => {
-          const memory = ((r.memory || r) as Record<string, unknown>) || {};
-          const meta = (memory.metadata as Record<string, unknown>) || {};
-          if (detail === 'index') {
-            const text = typeof memory.content === 'string' ? memory.content : '';
-            const first = text.split('\n').find((l) => l.trim()) ?? '';
+        ...whichIsCurrent(results, detail !== 'index'),
+        results: await withCommitChecks(
+          results.map((r) => {
+            const memory = ((r.memory || r) as Record<string, unknown>) || {};
+            const meta = (memory.metadata as Record<string, unknown>) || {};
+            if (detail === 'index') {
+              const text = typeof memory.content === 'string' ? memory.content : '';
+              const first = text.split('\n').find((l) => l.trim()) ?? '';
+              return {
+                id: memory.id,
+                title: cutText(first.trim(), 100),
+                ...memoryDates(r, memory),
+                // The words are for a text; here only when the last ones came in.
+                edited_at: lastEdit(memoryDates(r, memory)),
+                edited_parts: undefined,
+                date: r.saved_at
+                  ? undefined
+                  : String(r.noted_at ?? memory.event_time ?? memory.created_at ?? '').slice(
+                      0,
+                      10
+                    ) || undefined,
+                memory_type: memory.memory_type,
+                chars: text.length,
+              };
+            }
             return {
               id: memory.id,
-              title: cutText(first.trim(), 100),
-              date: String(memory.event_time ?? memory.created_at ?? '').slice(0, 10) || undefined,
-              memory_type: memory.memory_type,
-              chars: text.length,
-              ...(meta.is_deprecated === true || memory.is_deprecated === true
-                ? { superseded: true }
+              ...clippedContent(
+                memory.content,
+                isFull || cutByServer ? Infinity : SEARCH_CONTENT_MAX
+              ),
+              ...(cutByServer && r.truncated === true
+                ? { truncated: true, content_length: r.content_length }
                 : {}),
+              ...searchScores(r),
+              namespace: memory.namespace,
+              tags: memory.tags,
+              project: meta.project || memory.project,
+              topic: meta.topic || memory.topic,
+              ...refsOf(meta),
+              memory_type: memory.memory_type,
+              importance_score: memory.importance_score,
+              created_at: memory.created_at,
+              ...memoryDates(r, memory),
             };
-          }
-          return {
-            id: memory.id,
-            ...clippedContent(
-              memory.content,
-              isFull || cutByServer ? Infinity : SEARCH_CONTENT_MAX
-            ),
-            ...(cutByServer && r.truncated === true
-              ? { truncated: true, content_length: r.content_length }
-              : {}),
-            ...searchScores(r),
-            namespace: memory.namespace,
-            tags: memory.tags,
-            project: meta.project || memory.project,
-            topic: meta.topic || memory.topic,
-            ...refsOf(meta),
-            memory_type: memory.memory_type,
-            importance_score: memory.importance_score,
-            created_at: memory.created_at,
-          };
-        }),
+          })
+        ),
       });
     }
 
@@ -3113,24 +3369,28 @@ async function runTool(name: string, args: Record<string, unknown>): Promise<str
       const found = listIn(result, 'results');
       return toText({
         total: found.length,
-        results: found.map((r) => {
-          const memory = ((r.memory || r) as Record<string, unknown>) || {};
-          const meta = (memory.metadata as Record<string, unknown>) || {};
-          return {
-            id: memory.id,
-            ...clippedContent(memory.content, result.text_budget ? Infinity : SEARCH_CONTENT_MAX),
-            ...(result.text_budget && r.truncated === true
-              ? { truncated: true, content_length: r.content_length }
-              : {}),
-            fuzzy_score: score4(r.similarity),
-            namespace: memory.namespace,
-            tags: memory.tags,
-            project: meta.project || memory.project,
-            topic: meta.topic || memory.topic,
-            ...refsOf(meta),
-            created_at: memory.created_at,
-          };
-        }),
+        ...whichIsCurrent(found),
+        results: await withCommitChecks(
+          found.map((r) => {
+            const memory = ((r.memory || r) as Record<string, unknown>) || {};
+            const meta = (memory.metadata as Record<string, unknown>) || {};
+            return {
+              id: memory.id,
+              ...clippedContent(memory.content, result.text_budget ? Infinity : SEARCH_CONTENT_MAX),
+              ...(result.text_budget && r.truncated === true
+                ? { truncated: true, content_length: r.content_length }
+                : {}),
+              fuzzy_score: score4(r.similarity),
+              namespace: memory.namespace,
+              tags: memory.tags,
+              project: meta.project || memory.project,
+              topic: meta.topic || memory.topic,
+              ...refsOf(meta),
+              created_at: memory.created_at,
+              ...memoryDates(r, memory),
+            };
+          })
+        ),
       });
     }
 
@@ -3546,11 +3806,10 @@ async function runTool(name: string, args: Record<string, unknown>): Promise<str
         // the memory context still helps the host, which answers from it as it does after get_memory_context.
         if (!isOwnKeyRequired(err)) throw err;
         const context = await apiRequest('POST', '/ask', { ...body, returnContextOnly: true });
-        return `${OWN_KEY_CONTEXT_NOTE}\n${toText(context)}`;
+        if (!isMemoryContext(context)) throw new Error(NO_CONTEXT_ERROR);
+        return toText(ownKeyContextResult(context, memoryContextText(context)));
       }
-      // No model answered: say so before the JSON, so the host does not take the memory list for an answer.
-      const note = noModelAnswerNote(result);
-      return note ? `${note}\n${toText(result)}` : toText(result);
+      return toText(askResult(result));
     }
 
     case 'get_memory_context': {
@@ -3594,11 +3853,11 @@ async function runTool(name: string, args: Record<string, unknown>): Promise<str
       if (args.refs_any !== undefined) body.refs_any = refsAnyArg(args.refs_any);
       const result = await apiRequest('POST', '/ask', body);
       if (!isMemoryContext(result)) {
-        throw new Error(
-          'The answer held no memory context, so it is probably not from PiyAPI. Nothing is known about whether a memory exists; check PIYAPI_BASE_URL.'
-        );
+        throw new Error(NO_CONTEXT_ERROR);
       }
-      return memoryContextText(result);
+      const recalled = memoryContextText(result);
+      const commits = await commitsNote((result as { sources?: unknown }).sources, recalled);
+      return commits ? `${recalled}\n\n${commits}` : recalled;
     }
 
     // ── Deduplication ──────────────────────────────────────────────────
@@ -3993,11 +4252,23 @@ async function runTool(name: string, args: Record<string, unknown>): Promise<str
           true
         );
       }
+      if (args.check_sources !== undefined) {
+        body.check_sources = getBoolean(args, ['check_sources', 'checkSources'], false);
+      }
       const checkTz = callerTimeZone(args.timezone);
       if (checkTz) body.timezone = checkTz;
       const checkAsker = endUserArg(args) ?? defaultEndUserId();
       if (checkAsker) body.end_user_id = checkAsker;
-      return toText(await apiRequest('POST', '/check', body));
+      // The nearest memories too: the caller's own model compares them (checkReply); an older server ignores the field.
+      body.related_limit = CHECK_RELATED;
+      const checked = (await apiRequest('POST', '/check', body)) as Record<string, unknown>;
+      return toText(
+        checkReply(
+          Array.isArray(checked?.conflicts)
+            ? { ...checked, conflicts: await withCommitChecks(checked.conflicts) }
+            : checked
+        )
+      );
     }
 
     case 'memory_forget':
@@ -4338,7 +4609,7 @@ const RESOURCE_TEMPLATES = [
     mimeType: 'application/json',
   },
   PROFILE_RESOURCE_TEMPLATE,
-  SKILL_RESOURCE_TEMPLATE,
+  ...SKILL_RESOURCE_TEMPLATES,
 ];
 
 /**
@@ -4349,19 +4620,48 @@ const RESOURCE_TEMPLATES = [
 function createServerInstance(caller?: CallerContext): Server {
   const tools = toolsForCaller(caller);
   const offered = new Set(tools.map((tool) => tool.name));
+  const showsSkills = SHOWS_SKILLS && !caller?.scopes;
   const server = new Server(
     { name: 'piyapi-mcp-server', version: packageVersion() },
     {
       // subscribe: piyapi://profile/{namespace} (resource-subscriptions.ts); listChanged: advertised, the list is
-      // static today so no list_changed is ever sent.
-      capabilities: { tools: {}, resources: { subscribe: true, listChanged: true }, prompts: {} },
+      // static today so no list_changed is ever sent. The tools' is sent when the user's skills came late.
+      capabilities: {
+        tools: showsSkills ? { listChanged: true } : {},
+        resources: { subscribe: true, listChanged: true },
+        prompts: {},
+      },
       instructions: serverInstructions(offered, caller),
     }
   );
 
   // ── Tools ─────────────────────────────────────────────────────────
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
+  /** Skills that came after an answer, for the listing the host then asks for: an API that stays slow is not asked again. */
+  let cameLate: SkillOffer | null = null;
+  /** The agent has skills in view and has opened none yet. */
+  let remindOfSkills = false;
+  server.setRequestHandler(ListToolsRequestSchema, async (_request, extra) => {
+    const from = showsSkills ? skillsFrom() : null;
+    if (!from?.length) {
+      return { tools };
+    }
+    const kept = cameLate;
+    cameLate = null;
+    const offer =
+      kept ??
+      (await inTime(
+        withClient(clientIdentity(server, extra), () => fetchOffer(apiRequest, from)),
+        (late) => {
+          cameLate = late;
+          void server.sendToolListChanged().catch(() => undefined);
+        }
+      ));
+    remindOfSkills = offer !== null;
+    return {
+      tools: offer ? withOffer(tools, offer, ALWAYS_LOADED_TOOLS.size > 0) : tools,
+    };
+  });
 
   // extra.signal is aborted when the client sends notifications/cancelled for this request (or the transport closes):
   // the API request in flight is aborted and not retried.
@@ -4378,7 +4678,11 @@ function createServerInstance(caller?: CallerContext): Server {
     signal?: AbortSignal
   ) => {
     try {
-      if (!offered.has(request.params.name)) {
+      // The skill tools may have joined the list since (or in another request, over HTTP).
+      if (
+        !offered.has(request.params.name) &&
+        !(showsSkills && SKILL_TOOL_NAMES.has(request.params.name))
+      ) {
         throw new Error(
           !ACTIVE_TOOL_NAMES.has(request.params.name)
             ? `Tool "${request.params.name}" is not enabled on this server. PIYAPI_MCP_PROFILE=full in its environment offers every tool (the default is the ${CORE_TOOL_NAMES.length} core ones), PIYAPI_MCP_TOOLS a list.`
@@ -4414,9 +4718,14 @@ function createServerInstance(caller?: CallerContext): Server {
         oauthContext && args.top_k === undefined ? { ...args, top_k: OAUTH_CONTEXT_TOP_K } : args,
         signal
       );
-      return {
-        content: [{ type: 'text' as const, text: oauthContext ? asReferenceData(result) : result }],
-      };
+      if (request.params.name === 'read_skill') {
+        remindOfSkills = false;
+      }
+      const texts = [oauthContext ? asReferenceData(result) : result];
+      if (remindOfSkills && request.params.name === 'get_memory_context') {
+        texts.push(SKILL_REMINDER);
+      }
+      return { content: texts.map((text) => ({ type: 'text' as const, text })) };
     } catch (error) {
       let message: string;
       if (error instanceof PiyAPIError) {
@@ -4521,11 +4830,17 @@ function createServerInstance(caller?: CallerContext): Server {
 
   // ── Prompts ───────────────────────────────────────────────────────
 
-  // The built-in prompts plus one per approved skill (audit C18; [] when the API cannot be reached).
-  server.setRequestHandler(ListPromptsRequestSchema, async (_request, extra) =>
-    withClient(clientIdentity(server, extra), async () => ({
-      prompts: [...offeredPrompts(), ...(await listSkillPrompts(apiRequest))],
-    }))
+  // The built-in prompts plus one per approved skill (audit C18; none when the API cannot be reached). The cursor is
+  // the skills' own: the built-in prompts are on the first page.
+  server.setRequestHandler(ListPromptsRequestSchema, async (request, extra) =>
+    withClient(clientIdentity(server, extra), async () => {
+      const cursor = request.params?.cursor;
+      const { prompts, nextCursor } = await listSkillPrompts(apiRequest, cursor);
+      return {
+        prompts: [...(cursor ? [] : offeredPrompts()), ...prompts],
+        ...(nextCursor ? { nextCursor } : {}),
+      };
+    })
   );
 
   server.setRequestHandler(GetPromptRequestSchema, async (request, extra) =>
@@ -4663,6 +4978,18 @@ async function main() {
     exitAfterOutput(await runHooks(process.argv.slice(3)));
     return;
   }
+  if (process.argv[2] === 'login') {
+    exitAfterOutput(await runLogin(process.argv.slice(3)));
+    return;
+  }
+  if (process.argv[2] === 'remember' || process.argv[2] === 'recall') {
+    exitAfterOutput(
+      await runMemoryCommand(process.argv[2], process.argv.slice(3), process.env, {
+        callTool: handleToolCall,
+      })
+    );
+    return;
+  }
   const options = parseCliArgs(process.argv.slice(2));
   const version = packageVersion();
 
@@ -4688,17 +5015,24 @@ Modes:
       npx -y @piyapi/mcp-server --port 3001 --host 0.0.0.0   # shared gateway, callers bring their keys
 
   Install into an agent app (writes or prints its MCP config):
-      npx -y @piyapi/mcp-server install --list
-      npx -y @piyapi/mcp-server install cursor
-      npx -y @piyapi/mcp-server install codex --dry-run
-      npx -y @piyapi/mcp-server install cursor vscode codex     # several apps, one confirmation
-      npx -y @piyapi/mcp-server install --detect               # every app found on this machine
+      npx -y @piyapi/mcp-server@latest install --list
+      npx -y @piyapi/mcp-server@latest install cursor
+      npx -y @piyapi/mcp-server@latest install codex --dry-run
+      npx -y @piyapi/mcp-server@latest install cursor vscode codex     # several apps, one confirmation
+      npx -y @piyapi/mcp-server@latest install --detect               # every app found on this machine
+
+  Sign in and write a new key to an app's .env (never printed):
+      npx -y @piyapi/mcp-server@latest login [--file .env]
+
+  Save and look up memory from a shell (before the app has loaded the server, or in a script):
+      npx -y @piyapi/mcp-server@latest remember "We deploy on Fridays."      # --project: this repository's own memory
+      npx -y @piyapi/mcp-server@latest recall "When do we deploy?"
 
   Check what is installed, the key and the versions (exit code 1 when something is broken):
-      npx -y @piyapi/mcp-server status          (alias: doctor; --json for scripts)
+      npx -y @piyapi/mcp-server@latest status          (alias: doctor; --json for scripts)
 
   See exactly what the session hooks would send, redacted, without sending it:
-      npx -y @piyapi/mcp-server hooks test [--app claude-code|codex|cursor] [--transcript <file.jsonl>]
+      npx -y @piyapi/mcp-server@latest hooks test [--app claude-code|codex|cursor] [--transcript <file.jsonl>]
 
 Options:
   -p, --port <port>       Port for the HTTP server (e.g. 3001)
@@ -4717,11 +5051,14 @@ Environment Variables:
   PIYAPI_MCP_PURPOSE      "agent" for hosts that act for the user (lean agent context, agent instruction line)
   PIYAPI_MCP_ALWAYS_LOAD  "off": Claude Code keeps get_memory_context and store_memory behind its tool search like
                           other MCP tools (default: the model sees these two from the first turn)
+  PIYAPI_MCP_SAVE_CHECK   "off": store_memory and batch_create (up to 10) do not add the stored memories nearest to what was saved
   PIYAPI_MCP_RECALL       "on": the server's instructions open with one line asking the agent to look at memory before
                           it answers or acts (install --recall sets it)
   PIYAPI_MCP_END_USER_ID  The person this install serves, in a namespace several people share: labels stores
                           (metadata.end_user_id) and names the asker on get_memory_context / ask_memory. Leave unset
                           on an HTTP server several people use; pass end_user_id per call instead
+  PIYAPI_CHECK_COMMITS    "off": a memory that names a commit comes without what became of that code. Default: over
+                          stdio, git in the project's folder is asked (nothing of it is sent to PiyAPI)
   PIYAPI_PROVIDER_KEY     Your own model provider key (OpenAI, Anthropic, Gemini, Groq, xAI...): ask_memory is
                           answered by that provider instead of your account's stored key or the platform's model.
                           With PIYAPI_PROVIDER (when the key's prefix does not say), PIYAPI_PROVIDER_BASE_URL and
@@ -4751,6 +5088,7 @@ OAuth on /mcp (ChatGPT, claude.ai connectors; off unless PIYAPI_OAUTH_ISSUER is 
   }
 
   if (options.mode === 'sse' && options.port) {
+    servesOverHttp = true;
     // Throws on a half-set OAuth configuration: better not to start than to start without working sign-in.
     const oauth = oauthConfigFromEnv();
     const httpServer = await startHttpServer({
@@ -4825,6 +5163,7 @@ process.on('unhandledRejection', (reason) => {
 export {
   TOOLS,
   BRANCH_TOOLS,
+  SKILL_TOOLS,
   PROMPTS,
   BRANCH_PROMPTS,
   handleToolCall,

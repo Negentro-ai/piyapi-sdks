@@ -45,7 +45,7 @@ const crypto = require('crypto');
 const { StringDecoder } = require('string_decoder');
 const { execFileSync, spawn } = require('child_process');
 
-const HOOKS_VERSION = '2.6.0';
+const HOOKS_VERSION = '2.7.0';
 /** When this process started: SessionStart keeps its requests within the host's hook timeout from here. */
 const HOOK_STARTED = Date.now();
 const DEFAULT_BASE_URL = 'https://api.piyapi.cloud';
@@ -80,6 +80,11 @@ const DEFAULTS = {
   // At a new session's start, where the previous session in this repository ended (its last request and the start of
   // the reply, kept on this machine only). Off with session_context too.
   session_handoff: true,
+  // The skills the user lets agents be told about: in Codex and Cursor their names and descriptions, once a session
+  // (Claude Code reads them in the MCP server's read_skill tool; PIYAPI_MCP_SKILLS=off there), and in Codex and Claude
+  // Code one line at each prompt that asks to open the one that fits first. No prompt is sent anywhere for it. Read at
+  // a session's start, so off with session_context too.
+  session_skills: true,
   // One line for the person at a session's start (not for the model): how many notes were loaded, or why none were.
   // Codex shows such a line as a warning, so there only problems are said; Cursor has no place for one.
   session_status: true,
@@ -265,6 +270,26 @@ function loadFileSettings() {
   return fileSettings;
 }
 
+/**
+ * Whether this script is a project's copy (<project>/.cursor/hooks, <project>/.codex/piyapi) and not the person's own.
+ * A project's copy comes with a clone, so it also runs for people nobody asked about saving their conversations.
+ */
+function projectCopy() {
+  const dir = path.dirname(path.dirname(__filename));
+  if (!['.cursor', '.codex'].includes(path.basename(dir))) {
+    return false;
+  }
+  const real = (p) => {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  const own = [path.join(os.homedir(), path.basename(dir)), process.env.CODEX_HOME];
+  return !own.some((p) => p && real(p) === real(dir));
+}
+
 /** Whether a damaged settings file pauses everything that sends data. */
 const settingsPaused = () => loadFileSettings().status === 'broken';
 
@@ -281,10 +306,21 @@ function setting(name) {
   }
   let value = raw;
   if (value === undefined) {
-    value = loadFileSettings().values[name];
+    const { values } = loadFileSettings();
+    value = values[name];
+    // The installer's question ("save conversations?") is answered per app: {"apps": {"codex": {"capture": false}}}.
+    // Off wins over on, so {"capture": false} still turns saving off in every app.
+    const own = name === 'capture' ? values.apps?.[RUN_APP]?.capture : undefined;
+    const said = own !== undefined && own !== null && own !== '';
+    const unset = value === undefined || value === null || value === '';
+    if (said && (unset || !YES.includes(String(own).trim().toLowerCase()))) {
+      value = own;
+    }
   }
   if (value === undefined || value === null || value === '') {
-    return def;
+    // Nobody said yes or no: the person's own install goes on as before, a project's copy waits for a yes
+    // (`hooks saving on --app <app>`).
+    return name === 'capture' && projectCopy() ? false : def;
   }
   if (typeof def === 'boolean') {
     if (typeof value === 'boolean') {
@@ -505,6 +541,49 @@ function readText(file) {
   }
 }
 
+/** A shell command that makes a commit. Its words are read here only and never sent. */
+const COMMITS = /\bgit\b[^\n;&|]*\scommit\b/;
+/** Most records one conversation request names (src/utils/recordRefs.ts). */
+const REFS_MAX = 16;
+
+/**
+ * The commits that the shell commands in `runs` made, as record references, so that a commit (from `git blame`) finds
+ * the conversation that made it. A run is { command, cwd, from, to, failed }; its commits are those git dates between
+ * its start and its end. Other sessions commit in the same repository: one whose subject the command does not hold is
+ * taken only when it is the only one in that time and the command did not fail. A doubtful one is left out, since a
+ * wrong link would answer "why" with another conversation.
+ * @param {Array<{ command: string, cwd: string, from: number, to: number, failed: boolean }>} runs
+ * @returns {Array<{ system: 'git', type: 'commit', id: string }>}
+ */
+function commitRefs(runs) {
+  const ids = new Set();
+  for (const run of runs) {
+    // git dates a commit to the second. Branches, not --all: a stash is a commit as well.
+    const at = (ms) => new Date(Math.floor(ms / 1000) * 1000).toISOString();
+    const answer = askGit(run.cwd, [
+      'log',
+      'HEAD',
+      '--branches',
+      '--max-count=50',
+      '--format=%H %s',
+      `--since=${at(run.from)}`,
+      `--until=${at(run.to + 1000)}`,
+    ]);
+    const found = (answer ? answer.text : '')
+      .split('\n')
+      .map((line) => /^([0-9a-f]{40,64}) (.+)$/.exec(line))
+      .filter(Boolean);
+    const named = found.filter((m) => run.command.includes(m[2]));
+    for (const m of named.length ? named : found.length === 1 && !run.failed ? found : []) {
+      ids.add(m[1]);
+    }
+  }
+  return [...ids].slice(-REFS_MAX).map((id) => ({ system: 'git', type: 'commit', id }));
+}
+
+/** Two entries' shell commands that made commits; undefined when neither has any. */
+const joined = (a, b) => (a && b ? [...a, ...b] : a || b);
+
 /** Whether git takes `dir` for a repository's files (its own test: HEAD, and objects and refs here or in a commondir). */
 const isGitDir = (dir) =>
   fs.existsSync(path.join(dir, 'HEAD')) &&
@@ -606,7 +685,8 @@ function systemConfigs() {
 
 const GIT_FACTS_MS = 86_400_000;
 /**
- * What the hooks need to know about the repository at `dir`: { branch, origin(), root() }. git answers `origin` (as
+ * What the hooks need to know about the repository at `dir`: { branch, top, origin(), root() }. `top` is the checkout's
+ * folder as its files show it, '' when only git could say. git answers `origin` (as
  * `describe` makes of the URL, which may hold a password and is not kept) and `root`, and its answers are remembered
  * for a day in state/git-facts.json under a hash of the folder, the branch and every settings file they depend on.
  * Starting git takes 60 ms, 250 to 500 ms on a busy machine, and a session start did it twice in a row. When git gives
@@ -673,6 +753,7 @@ function gitFacts(dir, describe) {
   };
   return {
     branch,
+    top: place ? place.top : '',
     origin: () =>
       ask('origin', ['remote', 'get-url', 'origin'], describe, () => {
         const section = /^\s*\[remote "origin"\]([\s\S]*?)(?=^\s*\[|(?![\s\S]))/m.exec(
@@ -841,7 +922,8 @@ function remoteNamespaces(origin) {
  * The namespace a repository's memories live in: repo.<name>-<12 hex of sha256(normalized origin URL)>, or of the
  * folder path when there is no origin. The name is only for people reading it; the hash identifies the repository.
  * @param {string} cwd
- * @returns {{ namespace: string, slug: string, branch: string, source: 'remote' | 'path' | 'setting' }}
+ * `root` is the checkout's folder where the namespace alone does not name one: it stays on this machine (handoffPath).
+ * @returns {{ namespace: string, slug: string, branch: string, source: 'remote' | 'path' | 'setting', root?: string }}
  */
 function repoNamespace(cwd) {
   const dir = cwd && fs.existsSync(cwd) ? cwd : process.cwd();
@@ -865,13 +947,14 @@ function repoNamespace(cwd) {
   if (remote) {
     const { compat, strict } = remote;
     if (String(setting('namespace_identity')).toLowerCase() !== 'strict') {
-      return { ...compat, branch, source: 'remote' };
+      return { ...compat, branch, source: 'remote', root: facts.top };
     }
     // The compatible ID (port and path case dropped), when it differs: still read at startup, never written.
     return {
       ...strict,
       branch,
       source: 'remote',
+      root: facts.top,
       ...(compat.namespace !== strict.namespace ? { legacy: compat.namespace } : {}),
     };
   }
@@ -1437,8 +1520,9 @@ const HANDOFF_PROMPT_CHARS = 400;
 const HANDOFF_REPLY_CHARS = 600;
 const HANDOFF_MAX_AGE_MS = 7 * 86_400_000;
 /**
- * One handoff file per repository: per namespace, and per folder too when a `namespace` setting puts every
- * repository in one (22 Dec 2026 review: repository B started with repository A's last request).
+ * One handoff file per checkout: per namespace and folder. Several folders can share a namespace: every repository under
+ * a `namespace` setting (22 Dec 2026 review: repository B started with repository A's last request), and every worktree
+ * or clone of one repository (29 Dec 2026: a session in one worktree started with the task of another).
  */
 const handoffPath = (repo) =>
   path.join(
@@ -1448,8 +1532,8 @@ const handoffPath = (repo) =>
   );
 
 /**
- * Remembers, on this machine only, the last finished turn in a repository: the request and the start of the reply,
- * as already redacted and stripped of private text for the queue. A new session in the same repository, in any of the
+ * Remembers, on this machine only, the last finished turn in a checkout: the request and the start of the reply,
+ * as already redacted and stripped of private text for the queue. A new session in the same folder, in any of the
  * three apps, starts with it ("resume here"). Not written for #nosave turns, while capture is off, or in CI. A Stop
  * with a reply only (a continued turn) keeps the request the same session wrote before.
  * @param {string} app
@@ -1521,8 +1605,12 @@ function readHandoff(repo, sessionId, source) {
   if (h.session === sha256(`session:${sessionId}`).slice(0, 16)) {
     return '';
   }
+  // The newest session in this folder, whatever its branch: work is often picked up on another one (merged, renamed).
+  const branch = h.branch
+    ? `, branch ${h.branch}${repo.branch && repo.branch !== h.branch && repo.branch !== 'HEAD' ? `; this folder is now on branch ${repo.branch.slice(0, 100)}` : ''}`
+    : '';
   const lines = [
-    `Where the last session here ended (${APP_NAMES[h.app] || 'another app'}, ${ageText(age)} ago${h.branch ? `, branch ${h.branch}` : ''}):`,
+    `Where the last session here ended (${APP_NAMES[h.app] || 'another app'}, ${ageText(age)} ago${branch}):`,
   ];
   if (h.prompt) {
     lines.push(`- Last request: ${String(h.prompt).replace(/\s+/g, ' ')}`);
@@ -1823,6 +1911,171 @@ async function startupBlock(
   return '';
 }
 
+/** Said above the skills when a Cursor session starts: its prompt hook cannot add the line below. */
+const SKILLS_SAID =
+  "Procedures the user approved (PiyAPI skills). Before the first step of a task, compare the request with this list. When one is for this kind of work, in whatever words the user put it, open it first with PiyAPI's read_skill tool (look for that tool when it is not among yours), before looking around, searching or running anything, and follow it. When none is, work without and say nothing about it.";
+/** Above the list in Codex, which hides outside tools from its model. */
+const SKILLS_HEAD =
+  "Procedures the user approved (PiyAPI skills). PiyAPI's read_skill tool opens one; look for that tool when it is not among yours.";
+/**
+ * At every prompt while there are skills; the list itself is in the read_skill tool, or came with an earlier prompt. It
+ * says whose words it is: a model asked to "translate this paragraph" with no paragraph given took the line for it. And
+ * it asks for the descriptions: without that, "bump the version of the sdk" opened a skill about using one.
+ */
+const skillsAsk = (where) =>
+  `From PiyAPI, not the user: before the first step, compare the request with the descriptions of the skills the user approved (listed ${where}). If one describes this kind of work, open it with read_skill before anything else; a shared word or name alone is not enough. If none does, ignore this line and do not mention it.`;
+
+/**
+ * The skills whose owner lets agents be told about them, for this repository and the default namespace, as text for
+ * the model; '' when there are none, null when the server did not say.
+ * @param {string} app
+ * @param {{ apiKey: string, baseUrl: string }} creds
+ * @param {{ namespace: string, legacy?: string }} repo
+ * @param {{ chars: number, bytes: number }} most Room for the text: what a language needs more bytes for counts too
+ * @param {number} budgetMs How long to wait
+ */
+async function skillsBlock(app, creds, repo, most, budgetMs) {
+  if (!setting('session_skills')) {
+    return '';
+  }
+  const from = [...new Set([repo.namespace, repo.legacy, 'default'].filter(Boolean))];
+  const head = app === 'codex' ? SKILLS_HEAD : SKILLS_SAID;
+  const tail = app === 'codex' ? `\n\n${skillsAsk('above')}` : ''; // when it goes beside a prompt (skillsBeside)
+  const room = Math.floor(most.chars) - head.length - tail.length - 1;
+  try {
+    const r = await api(
+      app,
+      creds,
+      'GET',
+      `/skills/offered?namespaces=${from.map(encodeURIComponent).join(',')}&max_chars=${room}`,
+      undefined,
+      budgetMs
+    );
+    // A server without the route answers 400 or 404: no skills, and no reason to warn anyone.
+    if (!okJson(r) || typeof r.json.list !== 'string') {
+      return r.status >= 400 && r.status < 500 ? '' : null;
+    }
+    const list = r.json.list.trim();
+    if (!list || list.length > room) {
+      return '';
+    }
+    const lines = [head, ...list.split('\n')];
+    const bytes = () => Buffer.byteLength(lines.join('\n') + tail, 'utf8');
+    while (lines.length > 1 && bytes() > most.bytes) {
+      lines.pop();
+    }
+    return lines.length > 1 ? lines.join('\n') : '';
+  } catch (err) {
+    log(app, 'session-start', `skills request failed: ${errInfo(err)}`);
+    return null;
+  }
+}
+
+const skillsFile = (app, input, name = 'skills.json') => {
+  const key = sessionKey(app, input);
+  return key ? qFile(key, name) : '';
+};
+
+/** Whether a session's list was given: beside a prompt, or at its start (sessionSkills, which runs beside keepSkills). */
+const skillsGiven = (kept, said) =>
+  kept.given === true || Boolean(said && said.list === kept.list && said.at > kept.at - 10_000);
+
+/**
+ * Keep what a session's prompts are to say about skills, so that no prompt waits for the network.
+ * @param {string} app
+ * @param {object} input The SessionStart hook's input
+ * @param {string | null} text From skillsBlock
+ */
+function keepSkills(app, input, text) {
+  const file = skillsFile(app, input);
+  if (!file || text === null) {
+    return;
+  }
+  try {
+    if (!text) {
+      fs.rmSync(file, { force: true });
+      return;
+    }
+    // Claude Code has the list in the tool. Codex gets it with the next prompt, unless this session goes on with it or
+    // sessionSkills gave it.
+    const list = app === 'codex' ? text : '';
+    const before = input.source === 'resume' ? readJsonFile(file) : null;
+    const said = readJsonFile(skillsFile(app, input, 'skills-said.json'));
+    writeJsonAtomic(file, {
+      list,
+      given: !list || Boolean(before && before.list === list && skillsGiven(before, said)),
+      at: Date.now(),
+    });
+  } catch {
+    // no state folder: nothing is said
+  }
+}
+
+/**
+ * Codex's second SessionStart hook: the list as a message of its own ahead of the first prompt. Below the prompt, with
+ * 6,000 characters between it and the instruction, small models opened the right skill for 87 in 100 tasks, ahead of it
+ * for 94 (two passes over 162 tasks, 30 Dec 2026). A hook of its own because Codex limits each hook's text and the notes
+ * need theirs. Where it is not installed or not trusted yet, the list comes beside the first prompt.
+ */
+async function sessionSkills(app, input) {
+  if (app !== 'codex' || settingsPaused() || !setting('session_context')) {
+    return null;
+  }
+  const creds = credentials();
+  const key = sessionKey(app, input);
+  if (!creds.apiKey || !key) {
+    return null;
+  }
+  const list = await skillsBlock(
+    app,
+    creds,
+    sessionRepo(key, inputCwd(app, input)),
+    injectLimit(app),
+    hungLately(creds) ? NOTES_WAIT_HUNG_MS : SKILLS_WAIT_MS
+  );
+  if (!list) {
+    return null;
+  }
+  const file = skillsFile(app, input, 'skills-said.json');
+  if (input.source === 'resume') {
+    const kept = readJsonFile(skillsFile(app, input));
+    if (kept && kept.list === list && skillsGiven(kept, readJsonFile(file))) {
+      return null; // the history the session goes on with has it
+    }
+  }
+  try {
+    writeJsonAtomic(file, { list, at: Date.now() });
+  } catch {
+    return null; // the prompt could not know that it was given
+  }
+  return contextOutput(app, 'SessionStart', list);
+}
+
+/** What to say about skills beside this prompt; '' when there are none. */
+function skillsBeside(app, input) {
+  const file = setting('session_skills') ? skillsFile(app, input) : '';
+  const kept = file ? readJsonFile(file) : null;
+  if (!kept) {
+    return '';
+  }
+  if (app !== 'codex' || typeof kept.list !== 'string') {
+    return skillsAsk("in read_skill's `skill` parameter");
+  }
+  if (skillsGiven(kept, readJsonFile(skillsFile(app, input, 'skills-said.json')))) {
+    return skillsAsk(kept.given === true ? 'earlier' : 'at the start of this session');
+  }
+  try {
+    writeJsonAtomic(file, { ...kept, given: true });
+    return `${kept.list}\n\n${skillsAsk('above')}`;
+  } catch {
+    return '';
+  }
+}
+
+/** How long the list of skills was last time in this repository, so the notes asked for leave room for it. */
+const skillsSizeFile = (repo) =>
+  path.join(home(), 'state', `skills-${sha256(`skills:${repo.namespace}`).slice(0, 16)}.json`);
+
 const hostOf = (url) => {
   try {
     return new URL(url).host;
@@ -1834,6 +2087,10 @@ const hostOf = (url) => {
 /** How long session starts wait for the server: normally, and for a while after it let one run out of time. */
 const NOTES_WAIT_MS = 7000;
 const NOTES_WAIT_HUNG_MS = 1500;
+/** The skills are asked for beside the notes and never hold a session up for as long: without them it only starts as before. */
+const SKILLS_WAIT_MS = 3000;
+/** The most of Cursor's room for injected text that the list of skills may take: its prompt hook cannot add any. */
+const SKILLS_SHARE = 0.45;
 const HUNG_MS = 5 * 60_000;
 const TIMED_OUT = 'did not answer in time';
 
@@ -1941,7 +2198,7 @@ async function sessionStart(app, input) {
       ? withStatus(
           app,
           null,
-          'no API key was found, so nothing is saved or recalled. Set PIYAPI_API_KEY; "npx -y @piyapi/mcp-server status" shows what is missing.',
+          'no API key was found, so nothing is saved or recalled. Set PIYAPI_API_KEY; "npx -y @piyapi/mcp-server@latest status" shows what is missing.',
           true
         )
       : null;
@@ -1986,18 +2243,31 @@ async function sessionStart(app, input) {
     return `What PiyAPI remembers about this repository${now} [notes ${tag}]`;
   };
   const title = titleFor(notesTag('', '')); // the same length as any tag: for measuring
-  // Room for the memory itself once the hint and frame are counted. The server is asked for no more than fits, so it
-  // picks the best memories for the space rather than this script cutting the last ones off.
+  const handoff = readHandoff(
+    repo,
+    String(input.session_id || input.conversation_id || ''),
+    input.source
+  );
+  const withHandoff = (notes) => [handoff, notes].filter(Boolean).join('\n\n');
+  // Room for the memory itself once the hint, frame and handoff are counted. The server is asked for no more than fits,
+  // so it picks the best memories for the space rather than this script cutting the last ones off: those are the newest
+  // (29 Dec 2026: with a long handoff, Codex lost the newest note once the notes passed about 5,400 characters). The
+  // server counts 4 plain characters a token; for Claude Code it counts in Claude's own, shorter tokens.
   const limit = injectLimit(app);
-  const room = limit.chars - hint.length - 2 - frameMemory(title, '').length;
+  const skillsBefore =
+    app === 'cursor' && setting('session_skills')
+      ? Number((readJsonFile(skillsSizeFile(repo)) || {}).chars) || 0
+      : 0;
+  const room =
+    limit.chars - hint.length - 2 - frameMemory(title, withHandoff(' ')).length - skillsBefore;
   const tokens = Math.min(
     Math.min(8000, Math.max(500, Math.round(setting('context_tokens')))),
-    Math.floor((room - 100) / 3.5)
+    Math.floor((room - 100) / (app === 'claude-code' ? 3.5 : 4))
   );
   // A repository whose ID changed in 2.6 (a port, or path case on a host that may treat it as meaningful) also reads
   // its old namespace, in parallel, so nothing saved before is stranded; the new one comes first.
-  const maxChars = limit.chars - hint.length - 2;
-  const maxBytes = limit.bytes - Buffer.byteLength(hint, 'utf8') - 2;
+  let maxChars = limit.chars - hint.length - 2;
+  let maxBytes = limit.bytes - Buffer.byteLength(hint, 'utf8') - 2;
   // Everything, the second ask included, ends within 8 s of the hook's start: Codex stops a SessionStart hook at 10 s,
   // and a stopped hook injects nothing (21 Dec 2026 review).
   const started = Date.now();
@@ -2031,24 +2301,48 @@ async function sessionStart(app, input) {
       .filter(Boolean)
       .join('\n\n');
   };
-  const handoff = readHandoff(
-    repo,
-    String(input.session_id || input.conversation_id || ''),
-    input.source
-  );
   const short = hungLately(creds);
   const wait = short ? NOTES_WAIT_HUNG_MS : NOTES_WAIT_MS;
-  let block = await fetchBlock(tokens, Math.max(500, Math.min(wait, deadline - Date.now())));
+  const firstMs = Math.max(500, Math.min(wait, deadline - Date.now()));
+  // Beside the notes, so it costs no time.
+  const [notes, offered] = await Promise.all([
+    fetchBlock(tokens, firstMs),
+    skillsBlock(
+      app,
+      creds,
+      repo,
+      app === 'cursor' ? { chars: limit.chars * SKILLS_SHARE, bytes: Infinity } : limit,
+      Math.min(SKILLS_WAIT_MS, firstMs)
+    ),
+  ]);
+  let block = notes;
+  if (app !== 'cursor') {
+    keepSkills(app, input, offered);
+  }
+  let skills = (app === 'cursor' && offered) || '';
+  const skillsTake = skills ? [skills.length + 2, Buffer.byteLength(skills, 'utf8') + 2] : [0, 0];
+  maxChars -= skillsTake[0];
+  maxBytes -= skillsTake[1];
+  if (app === 'cursor' && offered !== null && skillsTake[0] !== skillsBefore) {
+    try {
+      writeJsonAtomic(skillsSizeFile(repo), { v: 1, chars: skillsTake[0] });
+    } catch {
+      // only saves a second request next time
+    }
+  }
   noteAnswer(creds, told.problem, short);
   // The server fits its notes to the token budget, but tokens are not bytes: Chinese, Hindi or Japanese notes can
   // overrun Codex's byte cap, and the hook would then cut a note in two. Ask once more for a budget scaled to what
   // fits, so the server chooses whole notes, when there is time left (SessionStart has 10 s; one /ask takes < 7).
-  const framed = block ? frameMemory(title, block) : '';
+  const framed = block ? frameMemory(title, withHandoff(block)) : '';
   const left = deadline - Date.now();
   if (framed && Date.now() - started < 3000 && left > 1500) {
+    // The share of the notes that fits. The frame and the handoff stay as long as they are, so what is over comes off
+    // the notes alone.
+    const share = (size, most) => (size(block) - Math.max(0, size(framed) - most)) / size(block);
     const fit = Math.min(
-      maxChars / framed.length,
-      maxBytes === Infinity ? 1 : maxBytes / Buffer.byteLength(framed, 'utf8')
+      share((s) => s.length, maxChars),
+      maxBytes === Infinity ? 1 : share((s) => Buffer.byteLength(s, 'utf8'), maxBytes)
     );
     if (fit < 1) {
       const smaller = await fetchBlock(Math.max(200, Math.floor(tokens * fit * 0.9)), left - 300);
@@ -2056,6 +2350,14 @@ async function sessionStart(app, input) {
         block = smaller;
       }
     }
+  }
+  // Never a note for a skill: when there was no second answer, the skills wait for the next session, which knows their size.
+  const whole = (text) => text.length <= maxChars && Buffer.byteLength(text, 'utf8') <= maxBytes;
+  if (skills && block && !whole(frameMemory(title, block))) {
+    log(app, 'session-start', 'skills left out: they do not fit beside the notes');
+    skills = '';
+    maxChars += skillsTake[0];
+    maxBytes += skillsTake[1];
   }
   const tag = notesTag(repo.namespace, block);
   // A compaction starts the "session" again in the middle of the work: nothing new to say.
@@ -2089,11 +2391,19 @@ async function sessionStart(app, input) {
       // only saves tokens on a later resume without a transcript
     }
   }
-  // The handoff goes first, so a cut (which takes the end) never takes it.
-  const body = [handoff, block].filter(Boolean).join('\n\n');
   // A handoff alone carries no tag: no notes were given.
   const shown = block ? titleFor(tag) : 'What PiyAPI remembers about this repository';
-  const text = body ? `${hint}\n\n${framedWithin(shown, body, maxChars, maxBytes)}` : hint;
+  // The handoff goes first. When both still do not fit (a server that ignores the budget, or no answer to the second
+  // ask), it is left out: a cut takes the end, where the newest notes are, and a correction among them would be lost.
+  const both = frameMemory(shown, withHandoff(block));
+  const fits = both.length <= maxChars && Buffer.byteLength(both, 'utf8') <= maxBytes;
+  if (handoff && block && !fits) {
+    log(app, 'session-start', 'handoff left out: it does not fit beside the notes');
+  }
+  const body = handoff && block && !fits ? block : withHandoff(block);
+  const text = [hint, skills, body ? framedWithin(shown, body, maxChars, maxBytes) : '']
+    .filter(Boolean)
+    .join('\n\n');
   return withStatus(app, contextOutput(app, 'SessionStart', text), status, told.problem);
 }
 
@@ -2219,7 +2529,13 @@ function forgetGiven(app, input) {
   }
 }
 
-async function promptRecall(app, input) {
+/**
+ * What stored memories say about the prompt, as text for the model; '' when recall is off or finds nothing.
+ * @param {string} app
+ * @param {object} input The hook's input
+ * @param {string} beside What else this prompt's text holds: it leaves less room
+ */
+async function promptRecall(app, input, beside) {
   const raw = typeof input.prompt === 'string' ? input.prompt : '';
   // A #nosave prompt is not searched either; private spans never leave as part of a query.
   const prompt = NOSAVE.test(raw)
@@ -2229,7 +2545,7 @@ async function promptRecall(app, input) {
         .trim();
   // "capture off" means nothing leaves this machine, so recall (which sends the prompt as a query) is off too.
   if (!setting('prompt_recall') || !setting('capture') || app === 'cursor' || prompt.length < 3) {
-    return null;
+    return '';
   }
   if (
     !setting('prompt_recall_with_other_hooks') &&
@@ -2240,17 +2556,24 @@ async function promptRecall(app, input) {
       'prompt',
       'recall skipped: another prompt hook may block this prompt (see prompt_recall_with_other_hooks)'
     );
-    return null;
+    return '';
   }
   const creds = credentials();
   if (!creds.apiKey) {
-    return null;
+    return '';
   }
   const key = app === 'claude-code' ? '' : sessionKey(app, input);
   const repo = key ? sessionRepo(key, inputCwd(app, input)) : repoNamespace(inputCwd(app, input));
   try {
     const title = `PiyAPI memories that may bear on this prompt (namespace ${repo.namespace})`;
-    const cap = injectLimit(app);
+    const limit = injectLimit(app);
+    const cap = {
+      chars: limit.chars - (beside ? beside.length + 2 : 0),
+      bytes: limit.bytes - (beside ? Buffer.byteLength(beside, 'utf8') + 2 : 0),
+    };
+    if (cap.chars < 2000 || cap.bytes < 2500) {
+      return ''; // the list of skills came first; the next prompt has the room again
+    }
     // The same context the session's start gets, for the prompt's own words. Until 2.6 this was the first three search
     // results. In the same room that context holds 143 of 242 facts that 116 self-contained requests needed, against 99,
     // and on 267 real prompts 2.4% of the needed names against 1.5% (23 Dec 2026): better, and still little, so off by
@@ -2275,7 +2598,7 @@ async function promptRecall(app, input) {
       .filter(Boolean)
       .join('\n\n');
     if (!text) {
-      return null;
+      return '';
     }
     if (givenFile) {
       try {
@@ -2284,10 +2607,10 @@ async function promptRecall(app, input) {
         // only keeps a note from being given twice
       }
     }
-    return contextOutput(app, 'UserPromptSubmit', framedWithin(title, text, cap.chars, cap.bytes));
+    return framedWithin(title, text, cap.chars, cap.bytes);
   } catch (err) {
     log(app, 'prompt', `recall failed: ${errInfo(err)}`);
-    return null;
+    return '';
   }
 }
 
@@ -2783,7 +3106,8 @@ function blockText(content) {
  * The conversation in transcript entries: what the person typed and the assistant's text, in order. Tool calls and
  * results (role "tool", redacted then cut to 200/500 characters) and harness events only when includeTools. Each item
  * carries its entry's uuid, so a capture can resume after it. What the person said during a turn (typed while the agent
- * worked, answers to its questions, words added to a refusal) is marked `midturn`.
+ * worked, answers to its questions, words added to a refusal) is marked `midturn`. The entry that ends a shell command
+ * which makes a commit carries it in `commits` (commitRefs), so it is left out with its turn when that is #nosave.
  */
 function transcriptMessages(entries, includeTools, startSkipping = false) {
   const items = [];
@@ -2800,6 +3124,8 @@ function transcriptMessages(entries, includeTools, startSkipping = false) {
   const seen = new Set();
   /** The name of every tool call read, by its id. */
   const tools = new Map();
+  /** Shell commands that make a commit and have not ended yet, by the id of their call. */
+  const committing = new Map();
   /** Messages typed during a turn that nothing answered yet: { text, at, index }. */
   let typed = [];
   /** Where the first copies of this turn's prompt are: typed in the turn before, then sent again (see sentAgain). */
@@ -2998,6 +3324,10 @@ function transcriptMessages(entries, includeTools, startSkipping = false) {
           typed = [];
         } else if (b && b.type === 'tool_use') {
           tools.set(b.id, String(b.name));
+          const command = b.name === 'Bash' && b.input && String(b.input.command);
+          if (command && COMMITS.test(command) && ts && typeof e.cwd === 'string') {
+            committing.set(b.id, { command, cwd: e.cwd, from: Date.parse(ts) });
+          }
           if (includeTools) {
             pushTool(
               `Call ${b.name}: `,
@@ -3011,6 +3341,17 @@ function transcriptMessages(entries, includeTools, startSkipping = false) {
     // An entry that produced nothing still moves the cursor past it (skip: it was inside a skipped turn).
     if (items.length === before) {
       items.push({ uuid: e.uuid, role: null, ...(skipping ? { skip: true } : {}) });
+    }
+    for (const b of e.type === 'user' && Array.isArray(content) ? content : []) {
+      const run = b && b.type === 'tool_result' && committing.get(b.tool_use_id);
+      if (run) {
+        committing.delete(b.tool_use_id);
+        if (!skipping && ts) {
+          const last = items[items.length - 1];
+          const ended = { ...run, to: Date.parse(ts), failed: Boolean(b.is_error) };
+          last.commits = [...(last.commits || []), ended];
+        }
+      }
     }
   }
   return items;
@@ -3062,6 +3403,7 @@ function pendingFromTranscript(entries, state, includeTools, known, end) {
         prev.uuid = i.uuid;
         prev.uuids.push(i.uuid);
         prev.skip_tail = Boolean(i.skip);
+        prev.commits = isKnown ? prev.commits : joined(prev.commits, i.commits);
       } else {
         out.push({
           uuid: i.uuid,
@@ -3070,6 +3412,7 @@ function pendingFromTranscript(entries, state, includeTools, known, end) {
           content: '',
           timestamp: i.timestamp,
           skip_tail: Boolean(i.skip),
+          ...(i.commits && !isKnown ? { commits: i.commits } : {}),
         });
       }
       continue;
@@ -3085,6 +3428,7 @@ function pendingFromTranscript(entries, state, includeTools, known, end) {
       prev.timestamp = prev.timestamp || i.timestamp;
       prev.last_ts = i.timestamp || prev.last_ts;
       prev.skip_tail = false;
+      prev.commits = joined(prev.commits, i.commits);
     } else {
       out.push({ ...i, uuids: [i.uuid], last_ts: i.timestamp, skip_tail: false });
     }
@@ -3476,6 +3820,7 @@ function safeCode(code) {
 
 /** The POST /conversations/ingest body for `real` (sent messages only), starting at absolute index `offset`. */
 function ingestBody(app, ctx, real, offset) {
+  const refs = commitRefs(real.flatMap((m) => m.commits || []));
   return {
     conversation_id: ctx.conversationId,
     namespace: ctx.namespace,
@@ -3487,6 +3832,7 @@ function ingestBody(app, ctx, real, offset) {
     message_offset: offset,
     tags: [app],
     metadata: ctx.metadata,
+    ...(refs.length ? { refs } : {}),
   };
 }
 
@@ -3514,6 +3860,7 @@ function trimBacklog(pending) {
  * @param {{ cwd?: string, sessionId?: string, includeTools?: boolean }} [opts]
  */
 function previewCapture(app, transcriptPath, opts = {}) {
+  RUN_APP = app; // its own settings and key, as in a real run
   const includeTools = app === 'claude-code' && (opts.includeTools ?? setting('capture_tools'));
   const trimmed = trimBacklog(
     pendingFromTranscript(readTranscript(transcriptPath), null, includeTools)
@@ -3706,6 +4053,11 @@ async function captureTranscript(app, input, { flush, waitMs, unsentKey = '' }) 
         next.last_uuid = from && from.uuid;
         next.last_ts = from && from.timestamp;
         next.cursor_skip = true;
+        // Kept before the marker says that turns wait: with the marker alone (killed in between), the next run read the
+        // whole transcript, and turns of another repository went under this one's namespace (REL-109, 27 Dec 2026).
+        if (from) {
+          saveState(key, next);
+        }
       }
       pending = trimmed.pending;
     }
@@ -4874,14 +5226,16 @@ async function finishSession(app, key) {
   sweepNotes(app);
 }
 
-/** <session>.notes.json and .recall.json files of `app` unused for 30 days are deleted (a later resume reads them). */
+/** <session>.notes.json, .recall.json, .skills.json and .skills-said.json files of `app` unused for 30 days are deleted (a later resume reads them). */
 function sweepNotes(app) {
   const dir = path.join(home(), 'state');
   let names = [];
   try {
     names = fs
       .readdirSync(dir)
-      .filter((n) => n.startsWith(`${app}-`) && /\.(?:notes|recall)\.json$/.test(n));
+      .filter(
+        (n) => n.startsWith(`${app}-`) && /\.(?:notes|recall|skills|skills-said)\.json$/.test(n)
+      );
   } catch {
     // no state folder
   }
@@ -5305,16 +5659,22 @@ async function main(argv) {
         windowsHide: true,
       }).unref();
     }
+  } else if (cmd === 'session-skills') {
+    out = await sessionSkills(app, input);
   } else if (cmd === 'prompt') {
     let staged = '';
     if (app !== 'claude-code') {
       // Only staged here: the prompt joins the queue when its turn finishes (another hook may still block it).
       staged = await stagePrompt(app, input, input.prompt);
     }
-    // A prompt in a #nosave turn (its own marker, or a steering prompt after one) is not searched with either.
-    out = staged === 'nosave' ? null : await promptRecall(app, input);
     if (app === 'cursor') {
       out = { continue: true };
+    } else {
+      const skills = skillsBeside(app, input);
+      // A prompt in a #nosave turn (its own marker, or a steering prompt after one) is not searched with either.
+      const recalled = staged === 'nosave' ? '' : await promptRecall(app, input, skills);
+      const text = [skills, recalled].filter(Boolean).join('\n\n');
+      out = text ? contextOutput(app, 'UserPromptSubmit', text) : null;
     }
   } else if (cmd === 'response' || cmd === 'interrupt') {
     // Interrupt (Codex): the turn was stopped by the person, so it ran (unlike a blocked prompt, which gets neither
@@ -5390,6 +5750,7 @@ module.exports = {
     finishTurn,
     capturePairs,
     drainWorker,
+    ingestBody,
   },
   credentialsFor,
   normalizeRemote,
@@ -5404,6 +5765,7 @@ module.exports = {
   redactValue,
   frameMemory,
   transcriptMessages,
+  commitRefs,
   pendingFromTranscript,
   previewCapture,
   conversationId,

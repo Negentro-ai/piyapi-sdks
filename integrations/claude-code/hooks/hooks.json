@@ -1,5 +1,5 @@
 {
-  "description": "PiyAPI memory: SessionStart adds what is remembered about this repository; Stop, PreCompact and SessionEnd save new transcript lines; UserPromptSubmit recall is off unless enabled.",
+  "description": "PiyAPI memory: SessionStart adds what is remembered about this repository; Stop, PreCompact and SessionEnd save new transcript lines; UserPromptSubmit says to open an approved skill that fits (its recall is off unless enabled).",
   "hooks": {
     "SessionStart": [
       {

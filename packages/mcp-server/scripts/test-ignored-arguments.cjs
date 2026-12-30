@@ -6,6 +6,7 @@
  */
 
 require('./lib/echo-request-id.cjs'); // the stand-in API returns each request's id, as PiyAPI does
+process.env.PIYAPI_MCP_SAVE_CHECK = 'off'; // the read after a save has its own test (test-save-nearest.cjs)
 const assert = require('assert');
 const http = require('http');
 
@@ -60,6 +61,7 @@ async function run() {
         ['store_memory', { content: 'x' }],
         ['search_memories', { query: 'x' }],
         ['get_memory_context', { query: 'x' }],
+        ['suggest_skill', { task: 'x' }],
       ]) {
         await assert.rejects(
           handleToolCall(tool, { ...args, [wrong]: 'work' }),
@@ -87,6 +89,9 @@ async function run() {
       assert.deepStrictEqual(saved.ignored_fields, ['colour']);
       const quiet = await call('store_memory', { text: 'x', project: 'p', namespace: '' });
       assert.strictEqual('ignored_fields' in quiet, false);
+      // A skill can be for some files only, so a list of files under another name matters.
+      const skill = await call('suggest_skill', { task: 'x', files: ['a.ts'] });
+      assert.deepStrictEqual(skill.ignored_fields, ['files']);
     }
     console.log('  [PASS]');
 

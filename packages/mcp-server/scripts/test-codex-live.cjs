@@ -645,8 +645,8 @@ async function main() {
 
   let t = trustOf();
   check(
-    'trust: status names all five hooks untrusted on a fresh install',
-    Boolean(t) && t.untrusted.length === 5,
+    'trust: status names all six hooks untrusted on a fresh install',
+    Boolean(t) && t.untrusted.length === 6,
     JSON.stringify(t)
   );
   let asksBefore = asks();
@@ -674,9 +674,11 @@ async function main() {
   };
   const real = fs.realpathSync(hooksFile);
   const records = Object.entries(doc.hooks)
-    .map(
-      ([event, groups]) =>
-        `[hooks.state.${JSON.stringify(`${real}:${label[event]}:0:0`)}]\ntrusted_hash = "${codexHookHash(event, groups[0].matcher, groups[0].hooks[0])}"\n`
+    .flatMap(([event, groups]) =>
+      groups[0].hooks.map(
+        (h, i) =>
+          `[hooks.state.${JSON.stringify(`${real}:${label[event]}:0:${i}`)}]\ntrusted_hash = "${codexHookHash(event, groups[0].matcher, h)}"\n`
+      )
     )
     .join('\n');
   fs.writeFileSync(tomlFile, `${baseToml}\n${records}`);

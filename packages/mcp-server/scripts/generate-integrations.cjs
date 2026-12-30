@@ -206,7 +206,7 @@ function claudeHooks() {
   const run = 'node "${CLAUDE_PLUGIN_ROOT}/scripts/piyapi-hook.cjs"';
   return {
     description:
-      'PiyAPI memory: SessionStart adds what is remembered about this repository; Stop, PreCompact and SessionEnd save new transcript lines; UserPromptSubmit recall is off unless enabled.',
+      'PiyAPI memory: SessionStart adds what is remembered about this repository; Stop, PreCompact and SessionEnd save new transcript lines; UserPromptSubmit says to open an approved skill that fits (its recall is off unless enabled).',
     hooks: {
       SessionStart: [{ hooks: [hookCmd(run, 'session-start', { timeout: 10 })] }],
       UserPromptSubmit: [{ hooks: [hookCmd(run, 'prompt', { timeout: 5 })] }],
@@ -673,7 +673,7 @@ const CHECKED_IN_APP = new Set([]);
 /** The hosted endpoint the OAuth design names (reports/2026-11-01_MCP_OAUTH_DESIGN.md); live since 2026-11-14. */
 const HOSTED_MCP = 'https://mcp.piyapi.cloud/mcp';
 const HOOKS_NOTE =
-  'The installer also adds session hooks: memory for the repository at session start, and your prompts and replies saved to PiyAPI with secrets redacted. Add --no-hooks to skip them.';
+  'The installer also adds session hooks: memory for the repository at session start, and, if you say yes when it asks, your prompts and replies saved to PiyAPI with secrets redacted. Add --no-hooks to skip them.';
 /**
  * What the dashboard shows under each app: for the person connecting it, so no repository paths, placeholders or QA
  * notes (those stay in integrations/README.md). Every catalogue row needs one; the generator stops when one is missing.
@@ -765,6 +765,8 @@ const catalogue = [
       name: def.label,
       group: def.group,
       install: `npx -y ${PACKAGE} install ${def.id}`,
+      // `--login` signs in through the browser; an app whose config is pasted by hand has nowhere to put that key.
+      login: def.format !== 'print',
       snippet,
       snippetLanguage,
       configPath: where ? where(PATH_CTX) : null,
@@ -778,6 +780,7 @@ const catalogue = [
     name: c.label,
     group: c.group,
     install: null,
+    login: false,
     snippet: null,
     snippetLanguage: null,
     configPath: null,

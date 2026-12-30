@@ -40,6 +40,9 @@ const server = http.createServer((req, res) => {
   req.on('data', (c) => (raw += c));
   req.on('end', () => {
     const want = String(req.headers.authorization || '').replace('Bearer ', '');
+    if (req.url.startsWith('/api/v1/skills/offered')) {
+      return answerSkills(req, res, want);
+    }
     asked.push({ key: want, url: req.url, body: raw ? JSON.parse(raw) : null });
     const send = (status, body) => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -51,17 +54,57 @@ const server = http.createServer((req, res) => {
     if (want.startsWith('one')) return send(200, { ...notes, sources: [{}] });
     if (want.startsWith('none')) return send(200, { abstained: true, sources: [] });
     if (want.startsWith('silent')) return undefined;
+    if (want.startsWith('fill')) {
+      // fill-<characters>[-deaf|-once|-hindi]: that much of notes, the newest last. Like the real server it fits them
+      // to maxContextTokens (4 ASCII characters or one other a token), the newest kept; "deaf" ignores the budget, and
+      // "once" fails every ask after the first.
+      const [, size, how] = want.split('-');
+      const asks = asked.filter((a) => a.key === want).length;
+      if (how === 'once' && asks > 1) return send(503, { error: 'X' });
+      const words = how === 'hindi' ? 'टीम का नियम' : 'The team builds on the usual runner';
+      const list = [];
+      for (let n = 0; n * (words.length + 50) < Number(size); n++) {
+        list.push(`<memory date="2026-12-01">\n${words}, note ${n}.\n</memory>`);
+      }
+      list.push('<memory date="2026-12-28">\nNEWEST: port 80 for v1, not for v2.\n</memory>');
+      const cost = (s) => [...s].reduce((sum, c) => sum + (c < '\u0080' ? 0.25 : 1), 0);
+      const max = JSON.parse(raw).maxContextTokens;
+      while (!['deaf', 'once'].includes(how) && list.length > 1 && cost(list.join('\n\n')) > max) {
+        list.shift();
+      }
+      return send(200, { memoryBlock: list.join('\n\n'), sources: list });
+    }
     if (want.startsWith('slow')) return setTimeout(() => send(200, notes), 2500);
     if (want.startsWith('parked')) return send(200, '<html>Buy this domain</html>');
     if (want.startsWith('s')) return send(Number(want.slice(1, 4)), { error: 'X' });
     send(404, {});
   });
 });
+/** Requests for skills, and the keys whose owner has some: "...-skills", "...-hindiskills", "...-hangskills", "...-skillsfail". */
+const askedSkills = [];
+function answerSkills(req, res, key) {
+  const query = new URL(req.url, 'http://x').searchParams;
+  askedSkills.push({ key, namespaces: query.get('namespaces').split(',') });
+  const how = key.split('-').pop();
+  if (how === 'hangskills') return;
+  const status = how === 'skillsfail' ? 503 : /skills$/.test(how) ? 200 : 404;
+  const words = how === 'hindiskills' ? 'नया संस्करण जारी करना ' : 'Release a new version. ';
+  const lines = [];
+  for (let n = 0; ; n++) {
+    const line = `- skill-${n}: ${words.repeat(5)}`.trimEnd();
+    if ([...lines, line].join('\n').length > Number(query.get('max_chars'))) break;
+    lines.push(line);
+  }
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(
+    JSON.stringify(status === 200 ? { list: lines.join('\n'), skills: lines } : { error: 'X' })
+  );
+}
 let BASE = '';
 /** The same answers at another address: to the hook, another server. */
 let OTHER_BASE = '';
 
-/** One session start in a home of its own unless `o.home` is given; returns { json, home, ms }. */
+/** One session start (or with `o.prompt` a prompt) in a home of its own unless `o.home` is given; { json, home, ms }. */
 function start(o = {}) {
   const home = o.home || path.join(TMP, `home-${++made}`);
   const state = path.join(home, '.piyapi');
@@ -75,8 +118,9 @@ function start(o = {}) {
   const app = o.app || 'claude-code';
   const input = {
     session_id: o.session || crypto.randomUUID(),
-    hook_event_name: 'SessionStart',
-    source: o.source || 'startup',
+    ...(o.prompt
+      ? { hook_event_name: 'UserPromptSubmit', prompt: o.prompt, turn_id: crypto.randomUUID() }
+      : { hook_event_name: 'SessionStart', source: o.source || 'startup' }),
     cwd: o.dir,
     workspace_roots: app === 'cursor' ? [o.dir] : undefined,
     transcript_path: o.transcript,
@@ -91,11 +135,16 @@ function start(o = {}) {
   };
   return new Promise((resolve) => {
     const began = Date.now();
-    const child = spawn(process.execPath, [SCRIPT, 'session-start', '--app', app], {
-      env,
-      cwd: o.dir,
-    });
+    const child = spawn(
+      process.execPath,
+      [SCRIPT, o.command || (o.prompt ? 'prompt' : 'session-start'), '--app', app],
+      {
+        env,
+        cwd: o.dir,
+      }
+    );
     let out = '';
+    child.stdout.setEncoding('utf8');
     child.stdout.on('data', (c) => (out += c));
     child.on('exit', (code) => {
       assert.strictEqual(code, 0);
@@ -105,11 +154,309 @@ function start(o = {}) {
   });
 }
 const line = async (o) => (await start(o)).json.systemMessage;
+/** What the session is given, in either app's form. */
+const contextIn = ({ json }) =>
+  json?.hookSpecificOutput?.additionalContext ?? json?.additional_context ?? '';
+const contextOf = async (o) => contextIn(await start(o));
+
+/**
+ * A finished Codex turn in `dir`, as long as a handoff keeps (400 + 600 characters); returns the home that holds it.
+ * @param {string} dir
+ * @param {string} [request] what the turn asked for
+ * @param {string} [home] a home that holds others already
+ */
+async function homeWithHandoff(
+  dir,
+  request = 'LAST_REQUEST',
+  home = path.join(TMP, `home-${++made}`)
+) {
+  const turn = { session_id: crypto.randomUUID(), turn_id: 't1', cwd: dir };
+  for (const [command, fields] of [
+    ['prompt', { prompt: `${request} ${'look at the serializer again '.repeat(20)}` }],
+    [
+      'response',
+      { last_assistant_message: `LAST_REPLY ${'the serializer is changed '.repeat(30)}` },
+    ],
+  ]) {
+    const child = spawn(process.execPath, [SCRIPT, command, '--app', 'codex'], {
+      cwd: dir,
+      stdio: ['pipe', 'ignore', 'ignore'],
+      env: {
+        PATH: process.env.PATH,
+        HOME: home,
+        PIYAPI_HOME: path.join(home, '.piyapi'),
+        PIYAPI_API_KEY: 'notes',
+        PIYAPI_BASE_URL: BASE,
+        PIYAPI_HOOKS_CAPTURE_BATCH: '100',
+      },
+    });
+    child.stdin.end(JSON.stringify({ ...turn, ...fields }));
+    assert.strictEqual(await new Promise((r) => child.on('exit', r)), 0);
+  }
+  return home;
+}
+const NEWEST = 'NEWEST: port 80 for v1, not for v2.';
 const namespaceSaid = (r) =>
   /namespace "([^"]+)"/.exec(r.json.hookSpecificOutput?.additionalContext || '')?.[1];
 const facts = (home) => path.join(home, '.piyapi', 'state', 'git-facts.json');
 
 const tests = {
+  'the handoff never costs the newest notes: the notes asked for leave room for it': async (
+    dir
+  ) => {
+    const home = await homeWithHandoff(dir);
+    for (const app of ['codex', 'claude-code']) {
+      for (const key of [
+        'fill-3000',
+        'fill-5400',
+        'fill-6000',
+        'fill-7500',
+        'fill-20000',
+        'fill-9000-hindi',
+      ]) {
+        const name = `${key}-${app}`.replace('hindi-', 'hindi-x');
+        const before = asked.length;
+        const r = await start({ dir, app, home, key: name });
+        const text = r.json.hookSpecificOutput.additionalContext;
+        assert.ok(text.includes(NEWEST), `${name}: the newest note was cut`);
+        assert.ok(text.includes('LAST_REQUEST'), `${name}: the handoff was left out`);
+        assert.ok(!text.includes('more characters not shown'), `${name}: cut in the hook`);
+        assert.ok(text.length <= (app === 'codex' ? 7000 : 9500), `${name}: ${text.length}`);
+        if (app === 'codex') assert.ok(Buffer.byteLength(text, 'utf8') <= 9000, name);
+        const asks = asked.slice(before).filter((a) => a.key === name).length;
+        assert.strictEqual(asks, 1, `${name}: ${asks} asks`);
+      }
+    }
+  },
+  'a Cursor session starts with the skills its user approved, beside its notes': async (dir) => {
+    const app = 'cursor';
+    const text = await contextOf({ dir, app, key: 'notes-cursor-skills' });
+    assert.ok(/Procedures the user approved/.test(text) && /read_skill/.test(text), text);
+    assert.ok(text.includes('\n- skill-0: Release'), text);
+    // Before the frame that says its content is no instruction.
+    assert.ok(text.indexOf('- skill-0') < text.indexOf('=== What PiyAPI remembers'), text);
+    assert.ok(text.includes('The team uses pnpm.'), text);
+    const { namespaces } = askedSkills.find((a) => a.key === 'notes-cursor-skills');
+    assert.strictEqual(namespaces.at(-1), 'default');
+    assert.ok(namespaces[0].startsWith('repo.'), namespaces[0]);
+    // Without notes too; and nothing of it when there are none, or the server cannot say.
+    assert.ok((await contextOf({ dir, app, key: 'none-skills' })).includes('- skill-0'));
+    for (const other of ['notes', 'notes-skillsfail', 's500-skillsfail']) {
+      assert.ok(!/approved|read_skill/.test(await contextOf({ dir, app, key: other })), other);
+    }
+  },
+  'Codex gets the skills with the first prompt, and one line with each later one': async (dir) => {
+    const s = { dir, app: 'codex', key: 'notes-codex-skills', session: 'codex-skills' };
+    s.home = path.join(TMP, 'home-codex-skills');
+    assert.ok(!/approved|read_skill/.test(await contextOf(s)), 'they are not in the notes');
+    const list =
+      /^Procedures the user approved[^\n]*read_skill[^\n]*\n- skill-0: Release[^]*\n\nFrom PiyAPI, not the user: [^\n]*\(listed above\)[^\n]*$/;
+    const line = /^From PiyAPI, not the user: [^\n]*\(listed earlier\)[^\n]*$/;
+    const prompt = (more) => contextOf({ ...s, prompt: 'Ship it', ...more });
+    const first = await prompt();
+    assert.ok(list.test(first), first);
+    // Whole, in the room of a prompt's own text.
+    assert.ok(first.length > 6000 && first.length <= 7000, String(first.length));
+    assert.ok(line.test(await prompt()) && line.test(await prompt()));
+    // A resumed session goes on with them; after a compaction or in another session they are said again.
+    await start({ ...s, source: 'resume' });
+    assert.ok(line.test(await prompt()));
+    await start({ ...s, source: 'compact' });
+    assert.ok(list.test(await prompt()));
+    assert.strictEqual(await prompt({ session: 'codex-not-started' }), '');
+    // The server did not say: what was known stays. None any more: nothing is said.
+    await start({ ...s, source: 'resume', key: 'notes-skillsfail' });
+    assert.ok(line.test(await prompt()));
+    await start({ ...s, source: 'resume', key: 'notes' });
+    assert.strictEqual(await prompt(), '');
+    // Fewer characters fit in the bytes when each takes three.
+    const hindi = { ...s, key: 'notes-codex-hindiskills', session: 'codex-hindi' };
+    await start(hindi);
+    const words = await contextOf({ ...hindi, prompt: 'Ship it' });
+    assert.ok(words.includes('- skill-0') && Buffer.byteLength(words, 'utf8') <= 9000, words);
+    assert.ok(/\(listed above\)[^\n]*$/.test(words), words);
+    // With recall on, both share the room: a long list goes alone, the line leaves the notes theirs.
+    const recall = {
+      ...hindi,
+      session: 'codex-recall',
+      env: { PIYAPI_HOOKS_PROMPT_RECALL: 'true' },
+    };
+    await start(recall);
+    const alone = await contextOf({ ...recall, prompt: 'Ship it' });
+    assert.ok(alone.includes('- skill-0') && !/left out|pnpm/.test(alone), alone);
+    const both = await contextOf({ ...recall, prompt: 'Ship it' });
+    assert.ok(
+      both.startsWith('From PiyAPI, not the user') && both.includes('The team uses pnpm.'),
+      both
+    );
+  },
+  'Codex: the second start hook puts the skills ahead of the first prompt': async (dir) => {
+    const s = { dir, app: 'codex', key: 'notes-codex2-skills', session: 'codex-ahead' };
+    s.home = path.join(TMP, 'home-codex-ahead');
+    // As Codex runs them: both hooks of a start at the same time, then the prompt.
+    const both = async (more) =>
+      (
+        await Promise.all([
+          start({ ...s, ...more }),
+          start({ ...s, ...more, command: 'session-skills' }),
+        ])
+      ).map(contextIn);
+    const prompt = (more) => contextOf({ ...s, prompt: 'Ship it', ...more });
+    const line = (where) =>
+      new RegExp(`^From PiyAPI, not the user: [^\\n]*\\(listed ${where}\\)[^\\n]*$`);
+    const list = /^Procedures the user approved[^\n]*read_skill[^\n]*\n- skill-0: Release/;
+    const [notes, ahead] = await both();
+    assert.ok(notes.includes('The team uses pnpm.') && !notes.includes('- skill-0'), notes);
+    assert.ok(list.test(ahead) && !ahead.includes('From PiyAPI'), ahead);
+    assert.ok(ahead.length > 5500 && ahead.length <= 7000, String(ahead.length));
+    assert.ok(line('at the start of this session').test(await prompt()));
+    assert.ok(line('at the start of this session').test(await prompt()));
+    // Resumed, it is in the history already; after a compaction it is said again, ahead of the prompt.
+    assert.strictEqual((await both({ source: 'resume' }))[1], '');
+    assert.ok(line('earlier').test(await prompt()));
+    assert.ok(list.test((await both({ source: 'compact' }))[1]));
+    assert.ok(line('at the start of this session').test(await prompt()));
+    // Another list since: the new one, once.
+    const changed = await both({ source: 'resume', key: 'notes-codex2-hindiskills' });
+    assert.ok(list.test(changed[1]) || changed[1].includes('- skill-0'), changed[1]);
+    assert.ok(line('at the start of this session').test(await prompt()));
+    // The server did not tell this hook, or it is not trusted: the first prompt brings the list.
+    for (const [session, start2] of [
+      ['codex-2nd-fails', { command: 'session-skills', key: 'notes-skillsfail' }],
+      ['codex-2nd-untrusted', null],
+    ]) {
+      await start({ ...s, session });
+      if (start2) assert.strictEqual(await contextOf({ ...s, session, ...start2 }), '');
+      const first = await prompt({ session });
+      assert.ok(list.test(first) && /\(listed above\)[^\n]*$/.test(first), first);
+      assert.ok(line('earlier').test(await prompt({ session })));
+    }
+    // Nothing for the other apps, without a skill, or when it is switched off.
+    const alone = { ...s, command: 'session-skills' };
+    for (const [n, more] of [
+      { app: 'claude-code' },
+      { key: 'notes' },
+      { key: null },
+      { env: { PIYAPI_HOOKS_SESSION_SKILLS: 'false' } },
+      { env: { PIYAPI_HOOKS_SESSION_CONTEXT: 'false' } },
+    ].entries()) {
+      assert.strictEqual(await contextOf({ ...alone, session: `codex-off-${n}`, ...more }), '');
+    }
+    // A server that hangs holds it up no longer than the notes' own hook.
+    const hung = await start({ ...alone, session: 'codex-hung', key: 'notes-hangskills' });
+    assert.ok(contextIn(hung) === '' && hung.ms < 5000, `${hung.ms} ms`);
+  },
+  'skills that never come do not hold a session up, and the notes are there': async (dir) => {
+    const apps = ['claude-code', 'codex', 'cursor'];
+    const all = await Promise.all(apps.map((app) => start({ dir, app, key: 'notes-hangskills' })));
+    for (const got of all) {
+      assert.ok(contextIn(got).includes('The team uses pnpm.') && got.ms < 5000, `${got.ms} ms`);
+    }
+  },
+  'Claude Code gets one line with each prompt: the list is in the read_skill tool': async (dir) => {
+    const s = { dir, key: 'notes-claude-skills', session: 'claude-skills' };
+    s.home = path.join(TMP, 'home-claude-skills');
+    assert.ok(!/approved|read_skill/.test(await contextOf(s)));
+    for (let n = 0; n < 2; n++) {
+      const text = await contextOf({ ...s, prompt: 'Ship it' });
+      assert.ok(/^From PiyAPI, not the user: [^\n]*in read_skill's `skill` parameter/.test(text));
+      assert.ok(text.length < 350, text);
+    }
+    // No prompt leaves the machine for it.
+    assert.ok(!asked.some((a) => a.key === s.key && JSON.stringify(a).includes('Ship it')));
+    for (const more of [
+      { key: 'notes', session: 'claude-none' },
+      {
+        key: 'notes-off-skills',
+        session: 'claude-off',
+        env: { PIYAPI_HOOKS_SESSION_SKILLS: 'false' },
+      },
+    ]) {
+      await start({ ...s, ...more });
+      assert.strictEqual(await contextOf({ ...s, ...more, prompt: 'Ship it' }), '');
+    }
+    assert.ok(!askedSkills.some((a) => a.key === 'notes-off-skills'));
+  },
+  'in Cursor the skills never cost a note, and get their room from the second session on': async (
+    dir
+  ) => {
+    for (const how of ['skills', 'hindiskills']) {
+      const home = await homeWithHandoff(dir);
+      for (const [session, asks] of [
+        ['first', 2],
+        ['second', 1],
+      ]) {
+        const key = `fill-20000-${session}-${how}`;
+        const text = contextIn(await start({ dir, app: 'cursor', home, key }));
+        assert.ok(text.includes(NEWEST), `${key}: the newest note was cut`);
+        assert.ok(text.includes('LAST_REQUEST'), `${key}: the handoff was left out`);
+        assert.ok(text.includes('- skill-0'), `${key}: no skills`);
+        assert.ok(!text.includes('more characters not shown'), `${key}: cut in the hook`);
+        assert.ok(text.length <= 9500, `${key}: ${text.length}`);
+        const sent = asked.filter((a) => a.key === key).length;
+        assert.strictEqual(sent, asks, `${key}: ${sent} asks`);
+      }
+    }
+    // The second, smaller answer never comes: the skills wait, the notes stay.
+    const text = await contextOf({ dir, app: 'cursor', key: 'fill-8000-once-skills' });
+    assert.ok(text.includes(NEWEST) && !text.includes('- skill-0'), text.slice(0, 600));
+  },
+  'notes that still do not fit beside the handoff go without it': async (dir) => {
+    const home = await homeWithHandoff(dir);
+    // The server ignores the budget, or its second, smaller answer never comes.
+    for (const key of ['fill-5400-deaf', 'fill-5400-once']) {
+      const text = (await start({ dir, app: 'codex', home, key })).json.hookSpecificOutput
+        .additionalContext;
+      assert.ok(text.includes(NEWEST), `${key}: the newest note was cut`);
+      assert.ok(!text.includes('LAST_REQUEST'), `${key}: no room for both`);
+      assert.ok(text.length <= 7000, `${key}: ${text.length}`);
+    }
+    // Without notes the handoff still comes.
+    const alone = (await start({ dir, app: 'codex', home, key: 'none' })).json.hookSpecificOutput;
+    assert.ok(alone.additionalContext.includes('LAST_REQUEST'));
+  },
+  'each checkout of a repository goes on with its own last session (AGT-33)': async () => {
+    const dir = repo('https://github.com/Piyso/PiyAPI.git'); // not the shared one: its branch changes here
+    git(
+      dir,
+      '-c',
+      'user.name=t',
+      '-c',
+      'user.email=t@t',
+      'commit',
+      '-q',
+      '--allow-empty',
+      '-m',
+      'x'
+    );
+    git(dir, 'branch', '-M', 'main');
+    const other = path.join(path.dirname(dir), 'other');
+    const fresh = path.join(path.dirname(dir), 'fresh');
+    git(dir, 'worktree', 'add', '-q', '-b', 'feat/export', other);
+    git(dir, 'worktree', 'add', '-q', '-b', 'feat/new', fresh);
+    const sub = path.join(dir, 'src');
+    fs.mkdirSync(sub);
+    const home = await homeWithHandoff(dir, 'FIX_LOGIN');
+    await homeWithHandoff(other, 'BUILD_EXPORT', home); // the newer one
+    const said = async (d, app = 'codex') =>
+      (await start({ dir: d, app, home, key: 'none' })).json.hookSpecificOutput.additionalContext;
+    for (const app of ['codex', 'claude-code']) {
+      const [here, below, there, none] = await Promise.all(
+        [dir, sub, other, fresh].map((d) => said(d, app))
+      );
+      for (const text of [here, below]) {
+        assert.ok(text.includes('FIX_LOGIN') && !text.includes('BUILD_EXPORT'), `${app}: ${text}`);
+        assert.ok(text.includes(', branch main):'), text);
+      }
+      assert.ok(there.includes('BUILD_EXPORT') && !there.includes('FIX_LOGIN'), `${app}: ${there}`);
+      assert.ok(!none.includes('Where the last session'), `${app}: ${none}`);
+    }
+    // The same folder on another branch: the newest session there is still the one to go on from, with both named.
+    git(dir, 'switch', '-q', '-c', 'feat/next');
+    const moved = await said(dir);
+    assert.ok(moved.includes('FIX_LOGIN'), moved);
+    assert.ok(moved.includes(', branch main; this folder is now on branch feat/next):'), moved);
+  },
   'the person is told how many notes were loaded, or that there are none yet': async (dir) => {
     const [three, one, none] = await Promise.all([
       start({ dir, key: 'notes' }),

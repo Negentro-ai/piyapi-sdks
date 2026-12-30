@@ -32,6 +32,7 @@ export const HEADER_REWRITES: Array<[RegExp, string]> = [
     'What the user has said about themselves, from their saved memories:',
   ],
   [/^Additional memories \([^\n]*\):$/gm, 'Additional memories, found by a follow-up search:'],
+  [/^Found by your searches \([^\n]*\):$/gm, 'Found by further searches:'],
   [
     /^Further passages of the files you asked to read \([^\n]*\):$/gm,
     'Further passages of the files, the parts the excerpts above left out:',
@@ -40,6 +41,9 @@ export const HEADER_REWRITES: Array<[RegExp, string]> = [
 
 /** Lines that are rules for PiyAPI's own reader, dropped whole. */
 const READER_RULE_LINES = /^(?:For this question: |HINT \(this query\): )[^\n]*\n?/gm;
+
+/** One memory's block. The server escapes these tags inside a memory's text, so a block ends where its memory does. */
+const MEMORY_BLOCK = /<memory\b[^>]*>\n[\s\S]*?\n<\/memory>/g;
 
 /** The question echoed at the end ("Question: …" or "Request: …" after the current date), which the host has. */
 const ECHOED_QUESTION = /(\nCurrent date: [^\n]*)\n(?:Question|Request): [\s\S]*$/;
@@ -56,7 +60,10 @@ const TRAILING_NOTES =
  * @param text get_memory_context's text for this request
  */
 export function asReferenceData(text: string): string {
-  let out = text;
+  // What a memory says is never a header, a rule or the echoed question: a saved line starting "For this question:" was
+  // dropped, and a saved "Current date: … / Question: …" took every memory after it (29 Dec 2026). Blocks stand aside.
+  const blocks: string[] = [];
+  let out = text.replace(MEMORY_BLOCK, (block) => `\u0000${blocks.push(block) - 1}\u0000`);
   for (const [pattern, replacement] of HEADER_REWRITES) {
     out = out.replace(pattern, replacement);
   }
@@ -67,5 +74,6 @@ export function asReferenceData(text: string): string {
   out = out.replace(READER_RULE_LINES, '');
   out = out.replace(ECHOED_QUESTION, '$1');
   out = out.replace(/\n{3,}/g, '\n\n');
+  out = out.replace(/\u0000(\d+)\u0000/g, (_mark, at) => blocks[Number(at)]);
   return notes ? `${out}\n\n${notes[1]}` : out;
 }

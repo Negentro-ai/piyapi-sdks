@@ -8,8 +8,8 @@ process (`npx -y @piyapi/mcp-server`) or as the hosted endpoint, `https://mcp.pi
 ## Quick start
 
 ```bash
-npx -y @piyapi/mcp-server install --list
-npx -y @piyapi/mcp-server install cursor --api-key YOUR_PIYAPI_API_KEY
+npx -y @piyapi/mcp-server@latest install --list
+npx -y @piyapi/mcp-server@latest install cursor --login     # signs you in and makes a key for Cursor
 ```
 
 The installer merges into the app's own config file. It keeps the servers already there, saves a backup, never
@@ -86,7 +86,7 @@ npx -y @piyapi/mcp-server --http --host 127.0.0.1                               
 
   - Not yet tried inside ChatGPT or claude.ai themselves.
 
-- **The configs here pin `@piyapi/mcp-server@2.6.0`**, so every app runs the same tested build.
+- **The configs here pin `@piyapi/mcp-server@2.7.0`**, so every app runs the same tested build.
   `npm run generate:integrations` in `packages/mcp-server` rewrites them for each release, and `npm test` there fails
   when a file in this folder, this one included, names another version.
 - **The installer and `--http` need 2.2.0 or later.** 2.2.0 has been `latest` on npm since 2026-11-01, so

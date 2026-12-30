@@ -245,6 +245,11 @@ export function currentClient(): string | undefined {
   return clientIdentity.getStore()?.client;
 }
 
+/** Whether this call is served with the process's own key: one person's install over stdio, not a caller over HTTP. */
+export function isOwnInstall(): boolean {
+  return !callerKey.getStore();
+}
+
 /**
  * The install's own model provider key for answers (PIYAPI_PROVIDER_KEY, with PIYAPI_PROVIDER, PIYAPI_PROVIDER_BASE_URL
  * and PIYAPI_MODEL), as the /ask body fields providerKey, provider, baseUrl and model: ask_memory is then answered by
@@ -255,7 +260,7 @@ export function currentClient(): string | undefined {
  * key (withApiKey), and the operator's provider key must never answer for them: nothing is added then.
  */
 export function ownProviderKeyFields(): Record<string, string> {
-  if (callerKey.getStore()) {
+  if (!isOwnInstall()) {
     return {};
   }
   const fields: Record<string, string> = {};
@@ -655,6 +660,24 @@ function parseErrorResponse(
     );
   }
 
+  // The skills routes say themselves what stands in the way and, in details, what may be done next.
+  if (
+    path.startsWith('/skills/') &&
+    (status === 409 || (status === 404 && /^(Skill|Task|Test) not found/.test(message)))
+  ) {
+    return new PiyAPIError(
+      status,
+      code,
+      message,
+      undefined,
+      requestId,
+      method,
+      path,
+      sanitized.details,
+      retryAfter
+    );
+  }
+
   switch (status) {
     case 400:
       code = code === 'UNKNOWN_ERROR' ? 'BAD_REQUEST' : code;
@@ -665,7 +688,9 @@ function parseErrorResponse(
       // Keep the server's reason ("Invalid or revoked API key", an expiry...); a proxy page or empty body says nothing.
       const reason = serverMessage(body);
       message = reason ? `Unauthorized: ${reason}` : 'Unauthorized';
-      hint = 'Check your PIYAPI_API_KEY environment variable.';
+      hint =
+        'Check your PIYAPI_API_KEY environment variable: the whole key, and not one that was deleted. ' +
+        'Keys are listed and created at piyapi.cloud under API keys.';
       break;
     }
     case 403:

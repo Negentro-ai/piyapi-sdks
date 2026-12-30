@@ -257,13 +257,14 @@ async function run() {
     );
     assert.ok(!refused.out.includes(KEY), 'key in the summary');
 
+    // Codex and Cursor have session hooks: whether they save conversations is asked first, then the changes.
     let asked = 0;
     const declined = await install(home, ['cursor', 'codex'], undefined, {
       isTTY: true,
       confirm: async () => (asked++, false),
     });
     assert.strictEqual(declined.code, 1);
-    assert.strictEqual(asked, 1);
+    assert.strictEqual(asked, 2);
     assert.ok(files.every((f) => !fs.existsSync(f)));
 
     const dry = await install(home, ['cursor', 'codex', '--dry-run'], {});
@@ -278,7 +279,11 @@ async function run() {
       confirm: async () => (asked++, true),
     });
     assert.strictEqual(yes.code, 0, yes.out);
-    assert.strictEqual(asked, 1, 'asked once for four apps');
+    assert.strictEqual(
+      asked,
+      2,
+      'one question about saving and one about the changes, for four apps'
+    );
     assert.strictEqual(yes.out.split(RECALL_RULE).length, 2, 'the recall line, once for four apps');
     assert.ok(
       files.every((f) => fs.existsSync(f)),
@@ -471,7 +476,7 @@ async function run() {
         .includes(`HOOKS_VERSION = '${require('../package.json').version}'`)
     );
     assert.ok(fs.readdirSync(codexDir).some((f) => f.startsWith('hooks.json.piyapi-backup-')));
-    assert.match(r.out, /trust the five PiyAPI hooks/);
+    assert.match(r.out, /trust the six PiyAPI hooks/);
     const cursorHooks = readJson(path.join(home, '.cursor', 'hooks.json'));
     assert.strictEqual(cursorHooks.version, 1);
     assert.deepStrictEqual(Object.keys(cursorHooks.hooks).sort(), [
@@ -571,8 +576,12 @@ async function run() {
         'user',
         '--config',
         `api_key=${KEY}`,
+        // Nobody to ask here: conversations are not saved, and that is said.
+        '--config',
+        'capture=false',
       ],
     ]);
+    assert.match(withPlugin.out, /Conversations are not saved, because nobody could be asked/);
     assert.ok(!withPlugin.out.includes(KEY), 'the key was printed');
     assert.ok(!/claude mcp remove/.test(withPlugin.out));
     // A marketplace that is already added makes "marketplace add" fail; the plugin install still runs.

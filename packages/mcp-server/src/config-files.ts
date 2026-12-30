@@ -3,10 +3,11 @@
  * PiyAPI entry in them says (profile, package version, hosted URL, key). Shared by `install` (paths, --detect) and
  * `status`, so the two cannot disagree about where a config lives.
  *
- * Nothing here writes. The installer's merge code (install.ts) stays strict about what it rewrites; reading is
+ * The installer's merge code (install.ts) stays strict about what it rewrites; reading is
  * lenient: a JSONC file (comments, trailing commas) is read for status even though install leaves it alone.
  */
 
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -217,8 +218,14 @@ export function backup(file: string, secret = true): string {
  * @param file The file
  * @param text New content
  * @param secret Whether the content holds a key
+ * @param encoding latin1 writes back text that was read as latin1, byte for byte
  */
-export function writeFile(file: string, text: string, secret: boolean): void {
+export function writeFile(
+  file: string,
+  text: string,
+  secret: boolean,
+  encoding: BufferEncoding = 'utf8'
+): void {
   let real = file;
   try {
     real = fs.realpathSync(file);
@@ -236,7 +243,7 @@ export function writeFile(file: string, text: string, secret: boolean): void {
   }
   const tmp = `${real}.piyapi-tmp-${process.pid}`;
   try {
-    fs.writeFileSync(tmp, text, { mode });
+    fs.writeFileSync(tmp, text, { mode, encoding });
     fs.chmodSync(tmp, mode);
     fs.renameSync(tmp, real);
   } catch (err) {
@@ -644,4 +651,100 @@ export function readLocation(loc: ConfigLocation, wanted = 'piyapi'): LocationRe
       .filter(([name, entry]) => isRecord(entry) && isPiyapiEntry(name, entry, wanted))
       .map(([name, entry]) => describeEntry(name, entry as Record<string, unknown>)),
   };
+}
+
+/** The path a write to `file` ends up at: through a symlink, also when only its folder exists. */
+function realTarget(file: string): string {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    try {
+      return path.join(fs.realpathSync(path.dirname(file)), path.basename(file));
+    } catch {
+      return path.resolve(file);
+    }
+  }
+}
+
+/**
+ * A warning when `file` is tracked by git or not ignored by it (a key there could be committed). A symlink is judged at
+ * both ends. When git cannot say (it refuses the folder, or does not answer in time), that is a warning too.
+ */
+export function gitExposure(file: string): string | null {
+  for (const target of new Set([path.resolve(file), realTarget(file)])) {
+    const found = exposureOf(target);
+    if (found) {
+      return found;
+    }
+  }
+  return null;
+}
+
+function exposureOf(file: string): string | null {
+  // The file's folder may not exist yet: ask git from the nearest one that does.
+  let dir = path.dirname(file);
+  while (!fs.existsSync(dir) && path.dirname(dir) !== dir) {
+    dir = path.dirname(dir);
+  }
+  const git = (...a: string[]) =>
+    spawnSync('git', ['-C', dir, ...a], {
+      encoding: 'utf8',
+      timeout: 10_000,
+      env: { ...process.env, LC_ALL: 'C' },
+    });
+  const unclear = (r: ReturnType<typeof git>) =>
+    `git could not say whether ${file} is ignored (${(r.stderr || r.error?.message || 'no answer').trim().split('\n')[0].slice(0, 200)}), so the key could end up in a commit: solve that first`;
+  const inside = git('rev-parse', '--is-inside-work-tree');
+  if (inside.status !== 0) {
+    if (/not a git repository/i.test(inside.stderr ?? '')) {
+      return null;
+    }
+    if ((inside.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+      // No git here: only a repository made elsewhere (a mounted folder) could commit the file.
+      for (let d = dir; ; d = path.dirname(d)) {
+        if (fs.existsSync(path.join(d, '.git'))) {
+          return unclear(inside);
+        }
+        if (path.dirname(d) === d) {
+          return null;
+        }
+      }
+    }
+    return unclear(inside);
+  }
+  if (inside.stdout.trim() !== 'true') {
+    return null; // inside .git itself, or a bare repository: nothing there is committed
+  }
+  const tracked = git('ls-files', '--error-unmatch', '--', file);
+  if (tracked.status === 0) {
+    return `${file} is tracked by git: the key written there will be in your next commit unless you remove it`;
+  }
+  const ignored = tracked.status === 1 ? git('check-ignore', '-q', '--', file) : tracked;
+  if (ignored.status === 0) {
+    return null;
+  }
+  return ignored.status === 1
+    ? `${file} is not ignored by git: add it to .gitignore so the key is not committed`
+    : unclear(ignored);
+}
+
+/**
+ * Why `file` cannot be written (writeFile puts a new file in its folder and renames it), or null when it can. Asked before
+ * a sign-in: a key that has nowhere to go would be made for nothing.
+ */
+export function cannotWrite(file: string): string | null {
+  const real = realTarget(file);
+  let dir = path.dirname(real);
+  while (!fs.existsSync(dir) && path.dirname(dir) !== dir) {
+    dir = path.dirname(dir);
+  }
+  try {
+    if (fs.existsSync(real) && !fs.statSync(real).isFile()) {
+      return `${file} is not a file`;
+    }
+    fs.accessSync(dir, fs.constants.W_OK);
+    return null;
+  } catch (err) {
+    return `${file} cannot be written (${fsReason(err)})`;
+  }
 }

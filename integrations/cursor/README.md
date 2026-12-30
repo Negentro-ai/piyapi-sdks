@@ -5,7 +5,7 @@
 Use one of these:
 
 - the link in `install-link.txt`;
-- `npx -y @piyapi/mcp-server install cursor`;
+- `npx -y @piyapi/mcp-server@latest install cursor --login`: signs you in, no API key needed;
 - copy `mcp.json` to `~/.cursor/mcp.json` and put your key in place of `YOUR_PIYAPI_API_KEY`. Or write
   `${env:PIYAPI_API_KEY}` there, which Cursor expands.
 
@@ -15,18 +15,19 @@ The rule in `.cursor/rules/piyapi-memory.mdc` tells the agent when to recall and
 
 Cursor hooks are documented at cursor.com/docs/hooks. The hooks here do four things:
 
-- **sessionStart**: add what PiyAPI remembers about the repository, as `additional_context`.
+- **sessionStart**: add what PiyAPI remembers about the repository, as `additional_context`, and before it the names and
+  descriptions of the skills you let agents be told about (`PIYAPI_HOOKS_SESSION_SKILLS=false` leaves them out).
 - **beforeSubmitPrompt**: remember the prompt. The hook always answers `{"continue": true}`, even when it fails.
 - **afterAgentResponse**: remember the reply and send prompt and reply pairs to `/api/v1/conversations/ingest`.
 - **sessionEnd**: send what is left, from a detached process.
 
-Install: `npx -y @piyapi/mcp-server install cursor` adds them along with the MCP server.
+Install: `npx -y @piyapi/mcp-server@latest install cursor` adds them along with the MCP server.
 
 - It merges them into `~/.cursor/hooks.json` (other hooks kept, a backup made), or with `--scope project` into
   `.cursor/hooks.json`, whose command is relative to the project root.
 - It copies the script and writes `~/.piyapi/credentials.json` if there is none.
 - `--no-hooks` skips all of this.
-- `npx -y @piyapi/mcp-server hooks test --app cursor` shows what would be sent.
+- `npx -y @piyapi/mcp-server@latest hooks test --app cursor` shows what would be sent.
 
 By hand, for every workspace:
 
