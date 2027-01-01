@@ -1,55 +1,39 @@
 # PiyAPI memory in ChatGPT
 
-ChatGPT adds MCP servers as plugins: chatgpt.com/plugins, then "+", then "Add custom MCP server". Everything PiyAPI
-needs for that is built (2026-11-07) and tested locally. **What is left is deploying it**:
-`reports/2026-11-01_MCP_OAUTH_DESIGN.md`, section 12.
+ChatGPT connects to PiyAPI's hosted server, `https://mcp.piyapi.cloud/mcp`. You sign in with your PiyAPI account; there is
+no key to paste.
 
-## Authentication
+## Connect
 
-- ChatGPT accepts **no authentication** or **OAuth 2.1**. It does not take API keys or static `Authorization` headers.
-- With no authentication, anyone holding the URL would use one shared PiyAPI account, so that is not an option.
+1. Open [chatgpt.com/plugins](https://chatgpt.com/plugins), press **+**, then **Add custom MCP server**.
+2. Enter `https://mcp.piyapi.cloud/mcp` and choose **OAuth**.
+3. Create and install the plugin. A PiyAPI page opens: sign in, choose what ChatGPT may do (read, save, delete) and
+   press **Allow**.
+4. In a chat, @-mention the plugin.
 
-**Done on the MCP endpoint (`/mcp`), when `PIYAPI_OAUTH_ISSUER` is set:**
+If you do not see **Add custom MCP server**, your plan or your workspace's admin does not allow custom servers.
 
-- Protected-resource metadata (RFC 9728) at `/.well-known/oauth-protected-resource` and `…/mcp`.
-- A 401 carrying `WWW-Authenticate: Bearer resource_metadata="…", scope="…"`.
-- Access tokens are exchanged (RFC 8693) for a short-lived upstream token. ChatGPT's token never reaches the API.
-- Tools are filtered by the granted scopes (`memory:read`, `memory:write`, `memory:delete`).
-- Tested with the MCP SDK's OAuth client against a stub (`scripts/test-oauth.cjs`) and against the real authorization server (`scripts/oauth-mcp-e2e.ts`).
+To disconnect, open piyapi.cloud, then **API keys**, **Connected apps**, **Disconnect**. Access ends at once.
 
-**Built on the authorization server (PiyAPI API, sign-in on piyapi.cloud), 2026-11-07:**
+## What ChatGPT gets
 
-- **Consent page.** The user approves "ChatGPT may read and write my memories"; each permission is optional.
-- **Sign-in flow.** Authorization code with PKCE `S256` and a required `resource`. Every redirect carries `iss`, so
-  ChatGPT uses its stable client id `https://chatgpt.com/oauth/client.json` and its redirect
-  `https://chatgpt.com/connector_platform_oauth_redirect`.
-- **Client registration.** Client ID Metadata Documents, with Dynamic Client Registration as a fallback.
-- **Tokens.** Refresh tokens are rotated on each use. The MCP endpoint swaps the app's token for its own (token
-  exchange).
-- **Connected apps** on the dashboard (under API keys), with Disconnect.
+- `get_memory_context` and `search_memories` look things up; `search(query)` and `fetch(id)` are the pair ChatGPT uses for
+  deep research and company knowledge. They only read, so ChatGPT runs them without asking.
+- `store_memory`, `update_memory` and `delete_memory` change something, so ChatGPT asks you first.
+- Each memory in a citation links to `https://piyapi.cloud/memories/<id>`.
+- Only the tools your permissions cover are offered.
 
-The same work also unlocks claude.ai and Claude Desktop custom connectors, which need OAuth for the same reason.
+## How sign-in works
 
-## Deep research and company knowledge: done
+- Authorization code with PKCE `S256` and a required `resource`. Every redirect carries `iss`, so ChatGPT uses its stable
+  client id `https://chatgpt.com/oauth/client.json` and its redirect `https://chatgpt.com/connector_platform_oauth_redirect`.
+- ChatGPT's token never reaches the PiyAPI API: the MCP server exchanges it (RFC 8693) for a short-lived one of its own.
+- Where the API has `OAUTH_ID_TOKEN_PRIVATE_KEY`, `openid` and `email` are offered too, with OpenID Connect discovery and
+  UserInfo. ChatGPT uses the confirmed address to keep a company's accounts inside its own workspace. The user can leave
+  either unticked.
 
-`PIYAPI_MCP_PROFILE=research` (or `core,research` for both sets) adds the two tools:
+## On your own server
 
-- `search(query)` returns `{"results": [{"id", "title", "url"}]}`.
-- `fetch(id)` returns `{"id", "title", "text", "url", "metadata"}`.
-
-Both go in `structuredContent` with the same JSON as text, and are read-only. Each memory's `url` is
-`https://piyapi.cloud/memories/<id>` (`PIYAPI_MEMORY_URL_BASE`).
-
-**Caveat:** the dashboard has no page for a single memory yet, so a citation link opens the dashboard rather than the
-memory.
-
-## What already fits
-
-- The endpoint speaks Streamable HTTP at `/mcp`, which ChatGPT uses.
-- Recall tools carry `readOnlyHint: true`, so ChatGPT runs them without asking. `store_memory`, `update_memory` and
-  `delete_memory` still ask the user to confirm, which is right for writes.
-- The server's instructions name only the tools it offers.
-
-Once deployed, the steps are: in ChatGPT go to Plugins,
-"+", "Add custom MCP server". Enter `https://<host>/mcp`, choose OAuth, then create and install the plugin and
-@-mention it in a chat.
+Run `scripts/deploy/enable-oauth.sh` on the host (`reports/2026-11-01_MCP_OAUTH_DESIGN.md`, section 12), and use your
+own address in place of `mcp.piyapi.cloud`. The tests are `packages/mcp-server/scripts/test-oauth.cjs` (a stand-in
+authorization server) and `scripts/oauth-mcp-e2e.ts` (the real one).

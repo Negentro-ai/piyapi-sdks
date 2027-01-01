@@ -19,6 +19,8 @@ const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio
 
 const serverPath = path.resolve(__dirname, '../dist/index.js');
 const calls = [];
+/** As a server that does not know the newest field. */
+let older = false;
 let refuse = false;
 
 const uuid = (d) => `${d.repeat(8)}-${d.repeat(4)}-4${d.repeat(3)}-8${d.repeat(3)}-${d.repeat(12)}`;
@@ -106,6 +108,9 @@ function startApi() {
         }
         if (p === '/ask' || p === '/context/retrieve') {
           return send(200, { answer: '', context: 'A note.', sources: [] });
+        }
+        if (req.method === 'POST' && p === '/skills/open' && body.conversation && older) {
+          return send(400, { error: 'VALIDATION_ERROR', message: 'Unrecognized key' });
         }
         if (req.method === 'POST' && p === '/skills/open') {
           const s = SKILLS.find((x) => [x.id, x.name].includes(body.skill));
@@ -422,11 +427,20 @@ async function connect(api, env = {}) {
       opened.text
     );
     const own = require('../hooks/piyapi-hook.cjs').repoNamespace(process.cwd()).namespace;
-    assert.deepStrictEqual(calls.at(-1).body, {
+    const { conversation, ...openedWith } = calls.at(-1).body;
+    assert.deepStrictEqual(openedWith, {
       skill: uuid('1'),
       namespaces: [own, 'default'],
       task: 'ship it',
     });
+    // One value for this process, which serves one conversation; a server that does not know it is asked without.
+    assert.match(conversation, /^[0-9a-f-]{36}$/);
+    await call('read_skill', { skill: 'deploy-staging' });
+    assert.strictEqual(calls.at(-1).body.conversation, conversation);
+    older = true;
+    assert.ok(!(await call('read_skill', { skill: 'deploy-staging' })).isError);
+    assert.strictEqual(calls.at(-1).body.conversation, undefined);
+    older = false;
     // As a model copies it from the list.
     for (const said of [
       'deploy-staging',
@@ -498,6 +512,19 @@ async function connect(api, env = {}) {
     ]);
     assert.deepStrictEqual(drafted.from, ['ship the release']);
     assert.ok(/until they approve it/.test(drafted.next));
+    assert.strictEqual(drafted.missing, undefined);
+    // The commands it ran go along, for the stored session holds only what was said. Without them it is told to send them.
+    await json('draft_skill', {
+      about: 'the release we shipped',
+      commands: [{ run: 'make ship', printed: 'release 41' }, 'make tidy', { printed: 'x' }, null],
+    });
+    assert.deepStrictEqual(calls.at(-1).body.commands, [
+      { run: 'make ship', printed: 'release 41' },
+      { run: 'make tidy' },
+    ]);
+    PROPOSED = { ...PROPOSED, transcript: { talk_only: true, pieces: [] } };
+    const bare = await json('draft_skill', { about: 'the release we shipped' });
+    assert.ok(/call draft_skill again with the same about and with commands/.test(bare.missing));
     PROPOSED = { skills: [], no_skill: { reason: 'no_proof', message: 'Nothing shows it.' } };
     const empty = await json('draft_skill', { session_id: 's', piece: 'abc', namespace: 'x' });
     assert.deepStrictEqual(calls.at(-1).body, { namespace: 'x', session_id: 's', pieces: ['abc'] });

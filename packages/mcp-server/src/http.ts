@@ -6,6 +6,7 @@
  *                         server instance, so replicas need no shared session state. This is the transport the
  *                         OpenAI Responses API, the OpenAI Agents SDK, Codex, ChatGPT, Claude Code, Cursor, VS Code
  *                         and Antigravity use for a remote server.
+ *                         Revision 2026-07-28 (no sessions, server/discover, skills) is answered there too: modern.ts.
  *   GET  /sse, POST /messages   the older HTTP+SSE transport, for clients that have not moved to Streamable HTTP.
  *   GET  /health          status.
  *
@@ -37,6 +38,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 
 import { withApiKey } from './api-client.js';
 import { keyChecksEnabled, KeyValidator } from './keyCheck.js';
+import { answerModern, isModernRequest } from './modern.js';
 import {
   bearerChallenge,
   isOAuthAccessToken,
@@ -59,6 +61,8 @@ export interface HttpServerOptions {
   port: number;
   /** A fresh MCP server (tools, resources, prompts) for one request or SSE session. */
   createServer: (caller?: CallerContext) => Server;
+  /** What that server tells an app about how to use it (server/discover, revision 2026-07-28). */
+  instructions: (caller?: CallerContext) => string;
   version: string;
   toolCount: number;
   resourceCount: number;
@@ -414,7 +418,7 @@ export async function startHttpServer(options: HttpServerOptions): Promise<http.
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID'
+      'Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id, Mcp-Protocol-Version, Mcp-Method, Mcp-Name, Last-Event-ID'
     );
     res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id, WWW-Authenticate');
     if (req.method === 'OPTIONS') {
@@ -493,7 +497,45 @@ export async function startHttpServer(options: HttpServerOptions): Promise<http.
             return;
           }
         }
-        const server = options.createServer(granted ? { scopes: granted } : undefined);
+        const caller: CallerContext | undefined = granted ? { scopes: granted } : undefined;
+        const subjectToken = decision.oauth?.subjectToken;
+        const withCaller = (run: () => Promise<void>) =>
+          withApiKey(
+            decision.key,
+            run,
+            subjectToken && exchanger
+              ? { oauth: true, onUnauthorized: () => exchanger.invalidate(subjectToken) }
+              : validator && !decision.shared
+                ? // A key the API refuses now is asked about again on the next request.
+                  { onUnauthorized: () => validator.forget(decision.key) }
+                : {}
+          );
+        if (isModernRequest(req.headers, body)) {
+          await withCaller(async () => {
+            const answer = await answerModern(
+              {
+                headers: req.headers,
+                body,
+                // The caller hung up before its answer: the work is stopped.
+                onLeave: (stop) => res.once('close', () => !res.writableEnded && stop()),
+              },
+              {
+                name: 'piyapi-mcp-server',
+                version: options.version,
+                instructions: options.instructions(caller),
+              },
+              () => options.createServer(caller)
+            );
+            if (res.destroyed) return;
+            if (answer.body) {
+              sendJson(res, answer.status, answer.body);
+            } else {
+              res.writeHead(answer.status).end();
+            }
+          });
+          return;
+        }
+        const server = options.createServer(caller);
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
         res.on('close', () => {
           void transport.close();
@@ -504,20 +546,10 @@ export async function startHttpServer(options: HttpServerOptions): Promise<http.
           clientId: decision.oauth ? 'oauth' : decision.shared ? 'process-key' : 'caller-key',
           scopes: granted ?? [],
         };
-        const subjectToken = decision.oauth?.subjectToken;
-        await withApiKey(
-          decision.key,
-          async () => {
-            await server.connect(transport);
-            await transport.handleRequest(req, res, body);
-          },
-          subjectToken && exchanger
-            ? { oauth: true, onUnauthorized: () => exchanger.invalidate(subjectToken) }
-            : validator && !decision.shared
-              ? // A key the API refuses now is asked about again on the next request.
-                { onUnauthorized: () => validator.forget(decision.key) }
-              : {}
-        );
+        await withCaller(async () => {
+          await server.connect(transport);
+          await transport.handleRequest(req, res, body);
+        });
         return;
       }
 

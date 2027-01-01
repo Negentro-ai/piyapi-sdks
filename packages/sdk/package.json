@@ -1,6 +1,6 @@
 {
   "name": "@piyapi/sdk",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "PiyAPI by Negentro: long-term memory for AI agents (TypeScript SDK). 84.1% on BEAM-1M with Claude Sonnet 5.5 reading; 93.6% on LongMemEval-S; 97% fewer tokens than the full history.",
   "main": "dist/index.js",
   "type": "commonjs",

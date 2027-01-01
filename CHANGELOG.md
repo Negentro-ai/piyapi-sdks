@@ -2,6 +2,29 @@
 
 Every published version of the PiyAPI client libraries, newest first. Dates are publication dates on npm or PyPI.
 
+## 1 January 2027: one skill from several times the same work, and skills from work whose commands were not stored
+
+| Package | Version |
+| --- | --- |
+| `@piyapi/mcp-server` | 2.9.0 |
+| `@piyapi/sdk` | 1.7.0 |
+
+- **When you upgrade:** the session hooks for Claude Code, Codex and Cursor changed: run `install <app>` again. Until then
+  they work as before.
+- **New in `@piyapi/mcp-server`:**
+  - `draft_skill` takes `commands`: the commands the agent ran, with what each printed. Most apps store only what was
+    said, and a skill drafted from that had no commands. They count as the agent's own report, never as proof that the
+    work succeeded.
+  - After Claude Code shortens a conversation, the hook gives back the approved skill the agent was following.
+  - When a share of the tasks goes without a skill, one conversation stays on one side, and a check still counts when it
+    runs up to three messages later, until a commit.
+  - Over HTTP: MCP revision 2026-07-28 is answered on the same address as the older ones, and one skill is served that
+    tells an app how to use the memory. `PIYAPI_MCP_MODERN=off` switches the new revision off.
+- **New in `@piyapi/sdk`:** `listRepeatedWork` lists work that was done several times, and `proposeSkills` reads those times together
+  (`runs`, or `about`) and takes `commands`.
+- These calls need the server version of 1 January 2027, which https://api.piyapi.cloud runs. An older server still works with
+  the new packages, without them.
+
 ## 30 December 2026: skills from one finished piece of work, and from the files you have
 
 | Package | Version |

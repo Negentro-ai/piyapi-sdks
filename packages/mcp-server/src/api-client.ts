@@ -21,6 +21,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 
+import { advice, TRY_LATER } from './hosted.js';
 import { noteApiIgnored } from './ignored-arguments.js';
 import { fetchOwn, isOwnAnswer, RefusedRedirect, whoAnswers } from './own-answer.js';
 import { packageVersion } from './version.js';
@@ -689,9 +690,12 @@ function parseErrorResponse(
       // Keep the server's reason ("Invalid or revoked API key", an expiry...); a proxy page or empty body says nothing.
       const reason = serverMessage(body);
       message = reason ? `Unauthorized: ${reason}` : 'Unauthorized';
-      hint =
+      hint = advice(
         'Check your PIYAPI_API_KEY environment variable: the whole key, and not one that was deleted. ' +
-        'Keys are listed and created at piyapi.cloud under API keys.';
+          'Keys are listed and created at piyapi.cloud under API keys.',
+        'Connect PiyAPI again in this app. If it uses an API key, check that it is the whole key and was not deleted: ' +
+          'keys are listed and created at piyapi.cloud under API keys.'
+      );
       break;
     }
     case 403:
@@ -821,7 +825,10 @@ export function notConfirmed(what: string, missing: string): PiyAPIError {
     200,
     'NOT_CONFIRMED',
     `The server did not confirm ${what}: its answer has no ${missing}. Treat it as not done.`,
-    'Check that PIYAPI_BASE_URL is the PiyAPI API, then look for the memory with search_memories before trying again.'
+    advice(
+      'Check that PIYAPI_BASE_URL is the PiyAPI API, then look for the memory with search_memories before trying again.',
+      'Look for the memory with search_memories before trying again.'
+    )
   );
 }
 
@@ -839,7 +846,7 @@ export function listIn(result: unknown, key: string): Array<Record<string, unkno
       200,
       'NOT_PIYAPI',
       `The answer holds no list of ${key}, so it is probably not from PiyAPI. Do not conclude that nothing is stored.`,
-      'Check that PIYAPI_BASE_URL is the PiyAPI API.'
+      advice('Check that PIYAPI_BASE_URL is the PiyAPI API.', TRY_LATER)
     );
   }
   return list as Array<Record<string, unknown>>;
@@ -913,8 +920,11 @@ export async function apiRequest(
     new PiyAPIError(
       0,
       'NETWORK_ERROR',
-      `Network error connecting to ${cleanBaseUrl}: ${(error as Error).message}`,
-      'Check your network connectivity and PIYAPI_BASE_URL configuration.',
+      advice(
+        `Network error connecting to ${cleanBaseUrl}: ${(error as Error).message}`,
+        'PiyAPI could not be reached. Treat this as not done.'
+      ),
+      advice('Check your network connectivity and PIYAPI_BASE_URL configuration.', TRY_LATER),
       requestId,
       method,
       cleanPath
@@ -924,7 +934,10 @@ export async function apiRequest(
       status,
       'NOT_PIYAPI',
       `${method} ${cleanPath}: ${what}, so it did not come from PiyAPI. Treat this as not done.`,
-      `Something else answers at ${cleanBaseUrl}: a network sign-in page, a proxy or firewall, or a wrong PIYAPI_BASE_URL. Open that address in a browser to see what it is.`,
+      advice(
+        `Something else answers at ${cleanBaseUrl}: a network sign-in page, a proxy or firewall, or a wrong PIYAPI_BASE_URL. Open that address in a browser to see what it is.`,
+        TRY_LATER
+      ),
       requestId,
       method,
       cleanPath

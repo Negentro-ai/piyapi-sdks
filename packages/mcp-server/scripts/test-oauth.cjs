@@ -791,6 +791,24 @@ async function endToEnd() {
       del.headers.get('www-authenticate'),
       `Bearer error="insufficient_scope", error_description="Needs memory:delete", resource_metadata="${metadataUrl}", scope="memory:read memory:delete"`
     );
+    // The same limit for an app that speaks MCP 2026-07-28.
+    const modern = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' };
+    const delModern = await rawPost(
+      mcpUrl,
+      {
+        Authorization: `Bearer ${readOnly}`,
+        'MCP-Protocol-Version': '2026-07-28',
+        'Mcp-Method': 'tools/call',
+        'Mcp-Name': 'delete_memory',
+      },
+      {
+        jsonrpc: '2.0',
+        id: 8,
+        method: 'tools/call',
+        params: { name: 'delete_memory', arguments: { memory_id: MEMORY_A }, _meta: modern },
+      }
+    );
+    assert.strictEqual(delModern.status, 403);
     assert.ok(!state.apiCalls.some((c) => c.method === 'DELETE'), 'no delete reached the API');
     assert.ok((await reader.listResources()).resources.length > 0, 'memory:read keeps resources');
     await reader.close();

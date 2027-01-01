@@ -44,6 +44,7 @@ const server = http.createServer((req, res) => {
       return answerSkills(req, res, want);
     }
     asked.push({ key: want, url: req.url, body: raw ? JSON.parse(raw) : null });
+    if (req.url === '/api/v1/skills/open') return openSkill(res, JSON.parse(raw).skill);
     const send = (status, body) => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
       res.end(typeof body === 'string' ? body : JSON.stringify(body));
@@ -80,6 +81,19 @@ const server = http.createServer((req, res) => {
     send(404, {});
   });
 });
+/** Skills by the first letter of their id: in use, changed since, too long to give again, withdrawn, never answered. */
+function openSkill(res, id) {
+  if (id[0] === 'e') return;
+  const md =
+    id[0] === 'c'
+      ? 'x'.repeat(7000)
+      : `# Release${id[0] === 'b' ? ', second version' : ''}\n1. Tag it.`;
+  res.writeHead(id[0] === 'd' ? 409 : 200, { 'Content-Type': 'application/json' });
+  const now = id[0] === 'b' ? id.replace('b', 'f') : id;
+  res.end(
+    JSON.stringify(id[0] === 'd' ? { error: 'X' } : { id: now, name: 'release', skill_md: md })
+  );
+}
 /** Requests for skills, and the keys whose owner has some: "...-skills", "...-hindiskills", "...-hangskills", "...-skillsfail". */
 const askedSkills = [];
 function answerSkills(req, res, key) {
@@ -376,6 +390,89 @@ const tests = {
       assert.strictEqual(await contextOf({ ...s, ...more, prompt: 'Ship it' }), '');
     }
     assert.ok(!askedSkills.some((a) => a.key === 'notes-off-skills'));
+  },
+  'after the conversation was shortened, Claude Code gets back the skill it was following': async (
+    dir
+  ) => {
+    const idOf = (letter) => `${letter}0000000-0000-4000-8000-000000000001`;
+    const says = (text) => ({
+      type: 'user',
+      uuid: crypto.randomUUID(),
+      message: { content: text },
+    });
+    const calls = (name, input) => ({
+      type: 'assistant',
+      uuid: crypto.randomUUID(),
+      message: { content: [{ type: 'tool_use', id: `t-${++made}`, name, input }] },
+    });
+    const answers = (call, content) => ({
+      type: 'user',
+      uuid: crypto.randomUUID(),
+      message: {
+        content: [{ type: 'tool_result', tool_use_id: call.message.content[0].id, content }],
+      },
+    });
+    const opens = (letter, more = `say so with report_skill (id ${idOf(letter)}).`) => {
+      const call = calls('mcp__piyapi__read_skill', { skill: 'release', task: 'ship\n41' });
+      return [call, answers(call, `OLD TEXT\n\nOnce you know how it went, ${more}`)];
+    };
+    const after = async (entries, more = {}) => {
+      const transcript = path.join(TMP, `talk-${++made}.jsonl`);
+      fs.writeFileSync(
+        transcript,
+        entries
+          .flat()
+          .map((e) => JSON.stringify(e))
+          .join('\n') + '\n'
+      );
+      return contextOf({ dir, transcript, source: 'compact', key: 'notes-again', ...more });
+    };
+    const shortened = [
+      { type: 'system', subtype: 'compact_boundary', uuid: 'b' },
+      { ...says('Summary of it.'), isCompactSummary: true },
+    ];
+    const ship = says('ship 41');
+    const given = await after([ship, opens('a'), calls('Bash', { command: 'ls' }), shortened]);
+    assert.ok(given.includes('opened the skill `release`, for: ship 41.'), given);
+    assert.ok(given.includes('# Release\n1. Tag it.') && !given.includes('OLD TEXT'), given);
+    assert.ok(
+      given.includes(`report_skill (id ${idOf('a')})`) && given.includes('uses pnpm'),
+      given
+    );
+    // Shortened twice in one long job, and the person said a word in between: it is still being followed.
+    assert.ok(
+      (await after([ship, opens('a'), shortened, says('go on'), shortened])).includes('Tag')
+    );
+    // Changed since: as it is now. Too long, or no answer: it is named. Withdrawn: that is said.
+    const changed = await after([ship, opens('b')]);
+    assert.ok(changed.includes('second version') && changed.includes(idOf('f')), changed);
+    for (const letter of ['c', 'e']) {
+      const named = await after([ship, opens(letter)]);
+      assert.ok(named.includes(`open it again with read_skill (${idOf(letter)})`), named);
+      assert.ok(!/xxx|OLD TEXT/.test(named) && named.includes('uses pnpm'), named);
+    }
+    assert.ok(/no longer in use\. Go on without it/.test(await after([ship, opens('d')])));
+    // The notes keep their newest, whatever the skill takes of the room.
+    const full = await after([ship, opens('a')], { key: 'fill-20000' });
+    assert.ok(full.includes('Tag it.') && full.includes(NEWEST) && full.length <= 9500, full);
+    // Done with, held back for this task, another server's tool, a helper's, or not wanted: nothing.
+    const words = ['one', 'two', 'three', 'four'].map(says);
+    const helper = opens('a').map((e) => ({ ...e, isSidechain: true }));
+    const report = calls('mcp__piyapi__report_skill', { id: idOf('a'), outcome: 'worked' });
+    for (const [n, [entries, more]] of [
+      [[ship, opens('a'), report]],
+      [[ship, opens('a'), words]],
+      [[ship, opens('a', `it is held back (skill use ${idOf('a')})`)]],
+      [[ship, helper]],
+      [[ship, opens('a')], { source: 'startup' }],
+      [[ship, opens('a')], { env: { PIYAPI_HOOKS_SESSION_SKILLS: 'false' } }],
+      [[ship, opens('a')], { app: 'codex' }],
+    ].entries()) {
+      const key = `notes-nothing-${n}`;
+      const text = await after(entries, { key, ...more });
+      assert.ok(text.includes('uses pnpm') && !/release|Tag it/.test(text), `${n}: ${text}`);
+      assert.ok(!asked.some((a) => a.key === key && a.url.endsWith('/open')), String(n));
+    }
   },
   'in Cursor the skills never cost a note, and get their room from the second session on': async (
     dir

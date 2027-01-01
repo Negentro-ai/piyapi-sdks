@@ -45,7 +45,7 @@ const crypto = require('crypto');
 const { StringDecoder } = require('string_decoder');
 const { execFileSync, spawn } = require('child_process');
 
-const HOOKS_VERSION = '2.8.0';
+const HOOKS_VERSION = '2.9.0';
 /** When this process started: SessionStart keeps its requests within the host's hook timeout from here. */
 const HOOK_STARTED = Date.now();
 const DEFAULT_BASE_URL = 'https://api.piyapi.cloud';
@@ -811,26 +811,37 @@ const SKILL_USE = /\(skill use ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\)/;
 const READS_SKILL = /(?:^|_)read_skill$/;
 
 /**
- * How the turns ended in which a skill was opened that its owner compares (its use's id: 'passed' or 'failed'), read off
- * the checks that ran after it in the same turn: the last run of each counts, and one that failed counts most. A turn
- * without a check, or marked #nosave, says nothing. A commit is no check of the work.
+ * How the work ended for which a skill was opened that its owner compares, read off the checks that ran after it: the last
+ * run of each counts, and one that failed counts most. Work goes on over the next messages ("now run the tests", "that is
+ * not right"), so a use stays open for SKILL_TURNS more of them, or until a commit. On 131 pieces of real work with a check
+ * (1 Jan 2027) that got 84% right, and the same turn alone, as until then, 58%; 11% were wrong either way. A turn marked
+ * #nosave says nothing. A commit is no check of the work.
  * @param entries Entries of a transcript
+ * @param {{ id: string, turns: number, ended: Record<string, string> }[]} before What the entries before these left open
+ * @returns {{ results: Map<string, string>, open: typeof before }} 'passed' or 'failed' by the use's id
  */
-function usesIn(entries) {
-  const uses = new Map();
-  /** The uses of this turn, each with how the checks after it ended, by name. */
-  let turn = [];
+function usesIn(entries, before = []) {
+  const results = new Map();
+  let open = before.map((u) => ({ ...u, ended: { ...u.ended } }));
+  /** What this turn adds: uses opened in it, and how checks ended, by use and name. */
+  let opened = [];
+  let ends = [];
+  let committed = false;
   let hidden = false;
   const reading = new Set();
   const checking = new Map();
   const settle = () => {
-    for (const { id, ended } of hidden ? [] : turn) {
-      const all = [...ended.values()];
-      if (all.length) {
-        uses.set(id, all.includes('failed') ? 'failed' : 'passed');
+    if (!hidden) {
+      open = [...open, ...opened];
+      for (const [use, name, how] of ends) {
+        use.ended[name] = how;
       }
+      for (const use of new Set(ends.map(([u]) => u))) {
+        results.set(use.id, Object.values(use.ended).includes('failed') ? 'failed' : 'passed');
+      }
+      open = committed ? [] : open;
     }
-    turn = [];
+    [opened, ends, committed] = [[], [], false];
   };
   for (const e of entries) {
     const typed = e && e.type === 'attachment' && e.attachment && e.attachment.prompt;
@@ -838,6 +849,7 @@ function usesIn(entries) {
     if (startsTurn(e) && !hasToolResult(e)) {
       settle();
       hidden = false;
+      open = open.map((u) => ({ ...u, turns: u.turns + 1 })).filter((u) => u.turns <= SKILL_TURNS);
     }
     if (typed || (content && e.type === 'user')) {
       hidden = hidden || NOSAVE.test(cleanUserText(blockText(typed || content), false));
@@ -846,19 +858,21 @@ function usesIn(entries) {
       if (b && b.type === 'tool_use') {
         const command =
           b.name === 'Bash' && b.input && !b.input.run_in_background && b.input.command;
-        const check = command && turn.length ? checksIn(command) : null;
+        const check = command && open.length + opened.length ? checksIn(command) : null;
         if (READS_SKILL.test(String(b.name))) {
           reading.add(b.id);
         } else if (check) {
           checking.set(b.id, check);
         }
+        committed = committed || Boolean(command && COMMITS.test(command));
       } else if (b && b.type === 'tool_result') {
         const shown = blockText(b.content);
         const use = reading.has(b.tool_use_id) && SKILL_USE.exec(shown);
         const check = checking.get(b.tool_use_id);
         if (use) {
-          turn.push({ id: use[1], ended: new Map() });
-        } else if (check && turn.length) {
+          open = []; // a skill opened in a later turn is for other work
+          opened.push({ id: use[1], turns: 0, ended: {} });
+        } else if (check) {
           const names = [...check.runs.keys()].filter((n) => !/^git\b/.test(n));
           const output = readable(shown);
           const ended = names.map((n) => [n, checkEnded(check, n, output, b.is_error)]);
@@ -867,14 +881,14 @@ function usesIn(entries) {
             ended[0][1] = 'failed';
           }
           for (const [name, how] of ended.filter((x) => x[1])) {
-            turn.forEach((u) => u.ended.set(name, how));
+            [...open, ...opened].forEach((u) => ends.push([u, name, how]));
           }
         }
       }
     }
   }
   settle();
-  return uses;
+  return { results, open };
 }
 
 /** Most records one conversation request names (src/utils/recordRefs.ts). */
@@ -2385,6 +2399,97 @@ async function sessionSkills(app, input) {
   return contextOutput(app, 'SessionStart', list);
 }
 
+/** By this line a skill's text says which one it is (read_skill, src/skill-tools.ts). */
+const SKILL_READ = /\breport_skill \(id ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\)/;
+/** After so many more messages from the person, the work a skill was opened for is taken to be over. */
+const SKILL_TURNS = 3;
+/** The most of Claude Code's room that skills given again may take; a longer one is named, and the agent opens it. */
+const SKILLS_AGAIN_CHARS = 6000;
+
+/**
+ * The skills a conversation is in the middle of, the last one opened first: opened by the agent, not reported on since,
+ * and no more than SKILL_TURNS messages of the person ago.
+ * @param entries Entries of a transcript
+ */
+function skillsOpened(entries) {
+  const open = new Map();
+  const reading = new Map();
+  for (const e of entries) {
+    if (!e || e.isSidechain) {
+      continue;
+    }
+    if (
+      startsTurn(e) &&
+      !hasToolResult(e) &&
+      userKind(e, blockText(e.message.content)) === 'human'
+    ) {
+      for (const [id, s] of open) {
+        s.turns++;
+        if (s.turns > SKILL_TURNS) {
+          open.delete(id);
+        }
+      }
+    }
+    const content = e.message && e.message.content;
+    for (const b of Array.isArray(content) ? content : []) {
+      if (b && b.type === 'tool_use' && READS_SKILL.test(String(b.name))) {
+        reading.set(b.id, b.input || {});
+      } else if (b && b.type === 'tool_use' && /(?:^|_)report_skill$/.test(String(b.name))) {
+        open.delete(String((b.input || {}).id).toLowerCase());
+      } else if (b && b.type === 'tool_result' && reading.has(b.tool_use_id)) {
+        const text = blockText(b.content);
+        const id = (SKILL_READ.exec(text) || [])[1];
+        if (id && !b.is_error) {
+          const { task } = reading.get(b.tool_use_id);
+          open.delete(id);
+          open.set(id, {
+            id,
+            task: typeof task === 'string' ? task : '',
+            chars: text.length,
+            turns: 0,
+          });
+        }
+        reading.delete(b.tool_use_id);
+      }
+    }
+  }
+  return [...open.values()].reverse();
+}
+
+/**
+ * The skills the conversation was in the middle of when it was shortened, as text for the model: the host keeps the text of
+ * its own skills then, and not what a tool answered. Without it, agents that were halfway through a job got a step wrong
+ * in half of the jobs, and in none when they had it back (simulated, 1 Jan 2027). Each is asked of the server again, so
+ * one that its owner withdrew is not given, and one that changed is given as it is now.
+ * @param {string} app
+ * @param {{ apiKey: string, baseUrl: string }} creds
+ * @param {{ id: string, task: string }[]} opened From skillsOpened
+ * @param {number} budgetMs How long to wait
+ */
+async function skillsAgain(app, creds, opened, budgetMs) {
+  const parts = await Promise.all(
+    opened.map(async ({ id, task }) => {
+      let r = null;
+      try {
+        r = await api(app, creds, 'POST', '/skills/open', { skill: id }, budgetMs);
+      } catch (err) {
+        log(app, 'session-start', `skill request failed: ${errInfo(err)}`);
+      }
+      if (r && (r.status === 404 || r.status === 409)) {
+        return `The skill ${id} that you had opened is no longer in use. Go on without it.`;
+      }
+      const s = r && okJson(r) && typeof r.json.skill_md === 'string' ? r.json : null;
+      const now = s ? s.id : id;
+      const about = task ? `, for: ${clip(task.replace(/\s+/g, ' ').trim(), 300)}` : '';
+      const head = `Before this conversation was shortened you had opened the skill ${s ? `\`${s.name}\`` : id}${about}.`;
+      return s && s.skill_md.length <= SKILLS_AGAIN_CHARS / opened.length
+        ? `${head} If that work is not finished, go on following it:\n\n${s.skill_md.trim()}\n\nOnce you know how it went, say so with report_skill (id ${now}).`
+        : `${head} If that work is not finished, open it again with read_skill (${now}) before the next step.`;
+    })
+  );
+  return parts.length ? ['From PiyAPI, not the user.', ...parts].join('\n\n') : '';
+}
+
 /** What to say about skills beside this prompt; '' when there are none. */
 function skillsBeside(app, input) {
   const file = setting('session_skills') ? skillsFile(app, input) : '';
@@ -2588,10 +2693,17 @@ async function sessionStart(app, input) {
   // (29 Dec 2026: with a long handoff, Codex lost the newest note once the notes passed about 5,400 characters). The
   // server counts 4 plain characters a token; for Claude Code it counts in Claude's own, shorter tokens.
   const limit = injectLimit(app);
+  const opened =
+    app === 'claude-code' && input.source === 'compact' && setting('session_skills')
+      ? skillsOpened(readTranscript(input.transcript_path)).slice(0, 2)
+      : [];
   const skillsBefore =
     app === 'cursor' && setting('session_skills')
       ? Number((readJsonFile(skillsSizeFile(repo)) || {}).chars) || 0
-      : 0;
+      : Math.min(
+          SKILLS_AGAIN_CHARS,
+          opened.reduce((n, s) => n + s.chars + 500, 0)
+        );
   const room =
     limit.chars - hint.length - 2 - frameMemory(title, withHandoff(' ')).length - skillsBefore;
   const tokens = Math.min(
@@ -2639,8 +2751,9 @@ async function sessionStart(app, input) {
   const wait = short ? NOTES_WAIT_HUNG_MS : NOTES_WAIT_MS;
   const firstMs = Math.max(500, Math.min(wait, deadline - Date.now()));
   // Beside the notes, so it costs no time.
-  const [notes, offered] = await Promise.all([
+  const [notes, again, offered] = await Promise.all([
     fetchBlock(tokens, firstMs),
+    skillsAgain(app, creds, opened, Math.min(SKILLS_WAIT_MS, firstMs)),
     skillsBlock(
       app,
       creds,
@@ -2653,7 +2766,7 @@ async function sessionStart(app, input) {
   if (app !== 'cursor') {
     keepSkills(app, input, offered);
   }
-  let skills = (app === 'cursor' && offered) || '';
+  let skills = (app === 'cursor' && offered) || again;
   const skillsTake = skills ? [skills.length + 2, Buffer.byteLength(skills, 'utf8') + 2] : [0, 0];
   maxChars -= skillsTake[0];
   maxBytes -= skillsTake[1];
@@ -2687,7 +2800,7 @@ async function sessionStart(app, input) {
   }
   // Never a note for a skill: when there was no second answer, the skills wait for the next session, which knows their size.
   const whole = (text) => text.length <= maxChars && Buffer.byteLength(text, 'utf8') <= maxBytes;
-  if (skills && block && !whole(frameMemory(title, block))) {
+  if (app === 'cursor' && skills && block && !whole(frameMemory(title, block))) {
     log(app, 'session-start', 'skills left out: they do not fit beside the notes');
     skills = '';
     maxChars += skillsTake[0];
@@ -4314,7 +4427,7 @@ async function captureTranscript(app, input, { flush, waitMs, unsentKey = '' }) 
   if (!canCapture(creds)) {
     return; // a read-only key: recall only
   }
-  let usesRead = new Map();
+  let usesRead = null;
   const result = await withLock(key, waitMs, async () => {
     let state = loadState(key);
     if (state && state.aside) {
@@ -4337,7 +4450,7 @@ async function captureTranscript(app, input, { flush, waitMs, unsentKey = '' }) 
       state || found ? (state && state.last_uuid) || '' : undefined
     );
     let end = mark ? mark.end : turnEnd(entries, input.stop_size);
-    usesRead = usesIn(entries.filter((_, i) => entries.from[i] < end));
+    usesRead = entries.filter((_, i) => entries.from[i] < end);
     // A Stop's process that comes after a later Stop's (22 Dec 2026 review: it shortened the marker that one had left,
     // or removed it, and the later turn was lost): it takes the later turns along, or, when a PreCompact left the
     // marker in the middle of one, leaves that marker as it is.
@@ -4633,14 +4746,22 @@ const USES_KEPT = 50;
  * @param app Host
  * @param creds Where to
  * @param key The session
- * @param uses From usesIn
+ * @param entries Entries of the transcript since the last capture; null when it was not read
  */
-async function tellUses(app, creds, key, uses) {
-  if (!uses.size) {
+async function tellUses(app, creds, key, entries) {
+  const was = readJsonFile(usesPath(key)) || {};
+  // What was read before comes again when a capture could not be sent.
+  const unread = (entries || []).slice((entries || []).findIndex((e) => e.uuid === was.at) + 1);
+  if (!unread.length) {
     return;
   }
-  const told = (readJsonFile(usesPath(key)) || {}).told || {};
-  const news = [...uses].filter(([id, result]) => told[id] !== result).slice(-USES_KEPT);
+  const { results, open } = usesIn(unread, was.open);
+  const ended = { ...was.ended, ...Object.fromEntries(results) };
+  if (!open.length && !Object.keys(ended).length) {
+    return; // no compared skill in this session
+  }
+  const told = was.told || {};
+  const news = Object.entries(ended).filter(([id, result]) => told[id] !== result);
   for (const [id, result] of news) {
     try {
       const r = await api(
@@ -4660,10 +4781,14 @@ async function tellUses(app, creds, key, uses) {
       break;
     }
   }
-  if (news.length) {
-    const kept = Object.entries(told).slice(-USES_KEPT);
-    writeJsonAtomic(usesPath(key), { v: 1, told: Object.fromEntries(kept) });
-  }
+  const last = (o) => Object.fromEntries(Object.entries(o).slice(-USES_KEPT));
+  writeJsonAtomic(usesPath(key), {
+    v: 2,
+    told: last(told),
+    ended: last(ended),
+    open,
+    at: (unread.filter((e) => e.uuid).at(-1) || {}).uuid || was.at,
+  });
 }
 
 // ── Claude Code sessions with turns not sent yet ─────────────────────────────────────────────────
@@ -6178,6 +6303,7 @@ module.exports = {
   checkEnded,
   checkNotes,
   usesIn,
+  skillsOpened,
   previewCapture,
   conversationId,
   setting,

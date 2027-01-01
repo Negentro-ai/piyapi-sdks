@@ -173,7 +173,7 @@ export const CLIENTS: ClientDef[] = [
     notes: [
       'Quit and reopen Claude Desktop.',
       'One-click alternative: the .mcpb extension in integrations/claude-desktop (asks for the key, stores it in the keychain).',
-      'A hosted endpoint is added in Settings > Connectors instead (needs OAuth; see integrations/README.md).',
+      'A hosted endpoint is added in Settings > Connectors instead (signed in with OAuth; see integrations/README.md).',
     ],
     docs: 'https://modelcontextprotocol.io/docs/develop/connect-local-servers',
   },
@@ -501,10 +501,10 @@ export interface ConnectionDef {
 export const OTHER_CONNECTIONS: ConnectionDef[] = [
   {
     id: 'claude-ai',
-    label: 'claude.ai and Claude Desktop connectors',
+    label: 'Claude (web, desktop, mobile)',
     group: 'chat',
     notes:
-      'Settings > Connectors > Add custom connector: https://<host>/mcp, signed in with OAuth. Needs the hosted endpoint deployed.',
+      'Settings > Connectors > Add custom connector: https://mcp.piyapi.cloud/mcp, signed in with OAuth.',
     docs: 'https://support.claude.com/en/articles/11175166-getting-started-with-custom-connectors-using-remote-mcp',
   },
   {
@@ -512,7 +512,7 @@ export const OTHER_CONNECTIONS: ConnectionDef[] = [
     label: 'ChatGPT',
     group: 'chat',
     notes:
-      'Add a custom MCP server: https://<host>/mcp, signed in with OAuth (integrations/openai/chatgpt/README.md). Needs the hosted endpoint deployed.',
+      'Add a custom MCP server: https://mcp.piyapi.cloud/mcp, signed in with OAuth (integrations/openai/chatgpt/README.md).',
     docs: 'https://developers.openai.com/api/docs/guides/custom-mcp-server',
   },
   {
@@ -527,7 +527,7 @@ export const OTHER_CONNECTIONS: ConnectionDef[] = [
     id: 'openai-responses',
     label: 'OpenAI Responses API',
     group: 'api',
-    notes: 'Examples: integrations/openai/responses-api/ (needs the hosted endpoint).',
+    notes: 'Examples: integrations/openai/responses-api/ (hosted endpoint, with an API key).',
     docs: 'https://developers.openai.com/api/reference/resources/responses/methods/create',
   },
   {

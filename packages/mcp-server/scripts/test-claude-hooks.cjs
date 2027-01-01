@@ -638,7 +638,7 @@ async function run() {
       );
     const commit = tool('Bash', { command: 'git commit -m "x"' }, '[main 4f0c1d2] x');
     const { usesIn } = require(path.join(__dirname, '..', 'hooks', 'piyapi-hook.cjs'));
-    const told = (...entries) => Object.fromEntries(usesIn(entries.flat()));
+    const told = (...entries) => Object.fromEntries(usesIn(entries.flat()).results);
     // The last run of each check counts, and one that still fails counts most.
     assert.deepStrictEqual(told(user('a'), opens(1), jest(true), jest(false)), {
       [USE(1)]: 'passed',
@@ -651,10 +651,31 @@ async function run() {
       told(user('a'), opens(1), tool('Bash', { command: 'npm test | tail' }, 'x', { hidden: 1 })),
       { [USE(1)]: 'failed' }
     );
-    // What ran before it, a commit, the next turn and a turn marked #nosave say nothing.
+    // What ran before it, a commit and a turn marked #nosave say nothing.
     assert.deepStrictEqual(told(user('a'), jest(false), opens(1), commit), {});
-    assert.deepStrictEqual(told(user('a'), opens(1), user('b'), jest(false)), {});
     assert.deepStrictEqual(told(user('a #nosave'), opens(1), jest(false)), {});
+    assert.deepStrictEqual(told(user('a'), opens(1), user('b #nosave'), jest(false)), {});
+    // The work goes on over the next three messages, until a commit, and its last checks count.
+    assert.deepStrictEqual(told(user('a'), opens(1), user('now the tests'), jest(false)), {
+      [USE(1)]: 'passed',
+    });
+    assert.deepStrictEqual(told(user('a'), opens(1), jest(false), user('not right'), jest(true)), {
+      [USE(1)]: 'failed',
+    });
+    const more = [user('b'), user('c'), user('d')];
+    assert.deepStrictEqual(told(user('a'), opens(1), more, jest(false)), { [USE(1)]: 'passed' });
+    assert.deepStrictEqual(told(user('a'), opens(1), more, user('e'), jest(false)), {});
+    assert.deepStrictEqual(
+      told(user('a'), opens(1), jest(false), commit, user('something new'), jest(true)),
+      { [USE(1)]: 'passed' }
+    );
+    // Read in two parts, as the captures of two turns do.
+    const part = usesIn([user('a'), opens(1)].flat());
+    assert.strictEqual(part.results.size, 0);
+    assert.deepStrictEqual(
+      Object.fromEntries(usesIn([user('b'), jest(true)].flat(), part.open).results),
+      { [USE(1)]: 'failed' }
+    );
     // Only what read_skill itself wrote names a use.
     assert.deepStrictEqual(
       told(user('a'), tool('Bash', { command: 'cat x' }, `(skill use ${USE(1)})`), jest(false)),

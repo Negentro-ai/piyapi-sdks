@@ -8,7 +8,7 @@ Technical Specification, Operational Architecture, and Complete User Manual for 
 | Property                     | Value                                                              |
 | :--------------------------- | :----------------------------------------------------------------- |
 | Package Name                 | `@piyapi/mcp-server`                                               |
-| Specification Version        | `2.8.0`                                                            |
+| Specification Version        | `2.9.0`                                                            |
 | Protocol Standard            | MCP `2025-11-25`, `2025-06-18`, `2024-11-05`                       |
 | Registered Tool Count        | 60 tools (65 with the opt-in `branches` profile, 65 with `skills`) |
 | Connected Resources          | 7 resources and 4 resource templates                               |
@@ -307,6 +307,7 @@ When running in HTTP/SSE mode:
 | None            | None                         | `PIYAPI_MCP_SKILLS`      | unset                      | Whose approved skills the agent sees in `read_skill`. Unset: the repository's and those of `default`. A list such as `work,default` names others, `off` shows none                                                                                                                                                                     |
 | None            | None                         | `PIYAPI_MCP_RECALL`      | unset                      | `on`: the server's instructions open with one line asking the agent to look at memory before it answers or acts (`install --recall` sets it)                                                                                                                                                                                           |
 | None            | None                         | `PIYAPI_MCP_SAVE_CHECK`  | unset                      | `off`: `store_memory`, and `batch_create` with up to 10 memories, no longer add the (at most 3) stored memories nearest to what was saved. Unset: they do, with a rule for telling whether one is now out of date; one more read per save, and the save never waits more than 2.5 s for it                                             |
+| None            | None                         | `PIYAPI_MCP_MODERN`      | unset                      | `off`: the HTTP endpoint refuses MCP revision 2026-07-28, and apps use an older one. Unset: every revision is answered on the same address                                                                                                                                                                                             |
 | None            | None                         | `PIYAPI_MCP_SEARCH_LINE` | unset                      | `on`: `store_memory` and `update_memory` also ask the model for `search_line`, one line used only to find the memory later (about 230 more tokens of tool definitions). It helps only with a server that has note context switched on; piyapi.cloud has it since 27 December 2026                                                      |
 | None            | None                         | `PIYAPI_TIMEOUT_MS`      | `30000`                    | Fallback network request timeout in milliseconds                                                                                                                                                                                                                                                                                       |
 
@@ -944,7 +945,7 @@ A skill is a procedure learned from a finished session that the account owner ap
 - **The PiyAPI hooks** help where they are installed. Codex and Cursor keep outside tools from their model until it looks for one, so there the hook gives the same list: both get it when a session starts. In Codex that is a hook of its own: until you trust it in `/hooks`, the list comes with the first prompt instead, where it helps a little less. In Claude Code and Codex one line then stands beside each prompt and asks to open the skill that fits first. No prompt is sent anywhere for it. `PIYAPI_HOOKS_SESSION_SKILLS=false` turns all of this off.
 - **Not shown** to apps signed in with OAuth, and not when `PIYAPI_MCP_TOOLS` names the tools without `read_skill`. There, and everywhere else, approved skills are prompts and resources for the user to pick.
 - `PIYAPI_MCP_PROFILE=core,skills` offers all five at all times.
-- **Drafting:** "make a skill from what we just did" makes the agent call `draft_skill`. It drafts from the piece of work you mean, in a session that the PiyAPI hooks stored. The draft waits in the dashboard, and no agent can use it until you approve it there. "Bring this SKILL.md into PiyAPI" makes it send the file instead (`skill_md`): the text is kept word for word, and no model is called.
+- **Drafting:** "make a skill from what we just did" makes the agent call `draft_skill`. It drafts from the piece of work you mean, in a session that the PiyAPI hooks stored. Those sessions hold what was said and not the commands, so the agent hands over the commands it ran (`commands`). The draft waits in the dashboard, and no agent can use it until you approve it there. "Bring this SKILL.md into PiyAPI" makes it send the file instead (`skill_md`): the text is kept word for word, and no model is called.
 
 | Tool            | Inputs                                                                                                                                         | Description                                                                                                                                                                                       |
 | :-------------- | :--------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -952,7 +953,7 @@ A skill is a procedure learned from a finished session that the account owner ap
 | `read_skill`    | `skill` (name or id), `task`, `inputs`                                                                                                         | The steps of one approved skill as in use now. Refused once its owner withdrew it.                                                                                                                |
 | `skill_task`    | `action` (start, read, attempt, report), `skill_id`, `task_id`, `request`, `subject`, `attempts`, `attempt`, `status`, `result`, `valid_until` | Work that one agent can hand to another by its id. Attempts are counted over all agents, a result about another subject is not used, and an attempt whose outcome is unknown waits for the owner. |
 | `report_skill`  | `id`, `outcome`, `note`, `task`                                                                                                                | How following a skill went; the owner sees it.                                                                                                                                                    |
-| `draft_skill`   | `about`, or `session_id` and `piece`, or `skill_md`; `namespace`                                                                               | A draft of a skill from finished work, or why there is none. Costs one call with the account's model key, with `skill_md` none; the owner approves it in the dashboard.                           |
+| `draft_skill`   | `about`, or `session_id` and `piece`, or `skill_md`; `commands`, `namespace`                                                                   | A draft of a skill from finished work, or why there is none. Costs one call with the account's model key, with `skill_md` none; the owner approves it in the dashboard.                           |
 
 ### Category 13: Compliance and Entity Masking (1 tool)
 
@@ -1072,21 +1073,21 @@ Standardized agent prompt templates for high-value cognitive operations:
 ### Test Execution Commands
 
 ```bash
-# Unit, schema, transport, OAuth, installer and hook tests (42 suites)
+# Unit, schema, transport, OAuth, installer and hook tests (45 suites)
 npm test
 
 # Live stdio integration test against production (19 suites)
 node scripts/test-live-stdio-client.cjs
 ```
 
-### What the published package serves (checked 30 December 2026, version 2.8.0)
+### What the published package serves (checked 1 January 2027, version 2.9.0)
 
 ```
 Protocol versions accepted     2025-11-25, 2025-06-18, 2024-11-05
 Tools                          5 (60 with PIYAPI_MCP_PROFILE=full)
 Prompts                        6
-Resources                      7, plus 3 resource templates
-npm test                       42 suites pass (run by prepublishOnly before every publish)
+Resources                      7, plus 4 resource templates
+npm test                       45 suites pass (run by prepublishOnly before every publish)
 ```
 
 ---

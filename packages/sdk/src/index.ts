@@ -143,7 +143,7 @@ export type {
 import './namespaceSettings';
 
 // Skills (propose from a session, revise, approve, export): adds proposeSkills, createSkill, listSkillSessions,
-// getSkillSession, listSkills, getSkill, updateSkill, reviseSkill, approveSkill, rejectSkill, archiveSkill, deleteSkill, exportSkills to PiyAPIClient
+// getSkillSession, listRepeatedWork, listSkills, getSkill, updateSkill, reviseSkill, approveSkill, rejectSkill, archiveSkill, deleteSkill, exportSkills to PiyAPIClient
 export type {
   ApproveSkillOptions,
   CreatedSkill,
@@ -151,6 +151,7 @@ export type {
   ListSkillsOptions,
   ProposeSkillsInput,
   ProposeSkillsResult,
+  RanCommand,
   Skill,
   SkillChange,
   SkillEdit,
@@ -160,8 +161,10 @@ export type {
   SkillInput,
   SkillPage,
   SkillRequestOptions,
+  SkillRun,
   SkillSession,
   SkillSessionPiece,
+  RepeatedWork,
   SkillStatus,
   SkillWriteOptions,
 } from './skills';

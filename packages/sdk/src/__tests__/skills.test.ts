@@ -48,6 +48,7 @@ describe('skills', () => {
     const c = client();
     await c.listSkillSessions({ namespace: 'repo.app', limit: 5 });
     await c.getSkillSession('a/b', { namespace: 'repo.app' });
+    await c.listRepeatedWork({ namespace: 'repo.app' });
     await c.proposeSkills({ session_id: 'a/b', pieces: ['0123456789ab'] });
     await c.proposeSkills({ about: 'the release we shipped' });
     await c.trySkill(ID, 'Ship build 41');
@@ -55,11 +56,12 @@ describe('skills', () => {
     expect(seen).toEqual([
       'GET /api/v1/skills/sessions?namespace=repo.app&limit=5',
       'GET /api/v1/skills/sessions/a%2Fb?namespace=repo.app',
+      'GET /api/v1/skills/repeated?namespace=repo.app',
       'POST /api/v1/skills/propose',
       'POST /api/v1/skills/propose',
       `POST /api/v1/skills/${ID}/try`,
     ]);
-    expect(calls.slice(2).map((x) => JSON.parse(String(x.init.body)))).toEqual([
+    expect(calls.slice(3).map((x) => JSON.parse(String(x.init.body)))).toEqual([
       { session_id: 'a/b', pieces: ['0123456789ab'] },
       { about: 'the release we shipped' },
       { task: 'Ship build 41' },

@@ -291,9 +291,9 @@ async function run() {
     const { CLIENTS, RECALL_RULE } = require('../dist/clients.js');
     assert.ok(rows.length >= CLIENTS.length);
     const FIELDS = [
-      'available',
       'checked',
       'configPath',
+      'connect',
       'group',
       'id',
       'install',
@@ -307,10 +307,16 @@ async function run() {
       assert.deepStrictEqual(Object.keys(row).sort(), FIELDS, row.id);
       assert.ok(['coding', 'personal', 'chat', 'api'].includes(row.group), row.id);
       assert.strictEqual(typeof row.checked, 'boolean');
-      assert.strictEqual(typeof row.available, 'boolean');
+      if (row.connect) {
+        assert.strictEqual(row.connect.url, 'https://mcp.piyapi.cloud/mcp', row.id);
+        assert.strictEqual(row.install, null, `${row.id}: installed or connected, not both`);
+      }
+      assert.ok(
+        !/not available yet|not live/i.test(row.notes),
+        `${row.id}: the hosted address is live`
+      );
       const def = CLIENTS.find((c) => c.id === row.id);
       assert.strictEqual(row.login, Boolean(def && def.format !== 'print'), row.id);
-      assert.ok(row.available || row.install === null, `${row.id}: unavailable but installable`);
       assert.ok(typeof row.notes === 'string' && row.notes.length > 0, `${row.id}: no notes`);
       assert.ok(
         !/<[a-z][^>]*>|integrations\/|validate|not yet run/i.test(row.notes),
@@ -333,6 +339,13 @@ async function run() {
         }
       }
     }
+    const claude = new URL(rows.find((r) => r.id === 'claude-ai').connect.button.href);
+    assert.strictEqual(claude.origin + claude.pathname, 'https://claude.ai/customize/connectors');
+    assert.deepStrictEqual(Object.fromEntries(claude.searchParams), {
+      modal: 'add-custom-connector',
+      connectorName: 'PiyAPI',
+      connectorUrl: 'https://mcp.piyapi.cloud/mcp',
+    });
     for (const c of CLIENTS) {
       assert.ok(
         rows.some((r) => r.id === c.id && r.group === c.group),

@@ -91,6 +91,17 @@ description: Use PiyAPI long-term memory. Recall saved memories before answering
 <!-- ${GENERATED_NOTE} -->
 
 ${hostedProtocolBody()}`;
+/** The same text as a module of the server, which gives it to apps that load skills from a connector (served-skills.ts). */
+function servedSkillModule() {
+  const name = 'piyapi-memory';
+  const text = HOSTED_MEMORY_SKILL(name).replace(`<!-- ${GENERATED_NOTE} -->\n\n`, '');
+  const description = /^description: (.*)$/m.exec(text)[1];
+  // Apps compare the frontmatter they are given with the one in the file: the line must be plain YAML text.
+  if (/: | #|^[\s"'[{>|*&!%@`-]/.test(description)) {
+    throw new Error('The memory skill cannot be served as written: its description needs quoting');
+  }
+  return `// ${GENERATED_NOTE}\n\nexport const MEMORY_SKILL = ${JSON.stringify({ name, description, text }, null, 2)};\n`;
+}
 const LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
   <rect width="256" height="256" rx="56" fill="#4f46e5"/>
   <circle cx="128" cy="128" r="72" fill="none" stroke="#ffffff" stroke-width="16"/>
@@ -712,17 +723,32 @@ const CATALOGUE_NOTES = {
   junie: 'Restart Junie, or reload its MCP servers, after the change.',
   'copilot-agent':
     'Repository Settings > Copilot > Coding agent > MCP configuration: paste the block, then add the secret COPILOT_MCP_PIYAPI_API_KEY in the "copilot" environment. Copilot runs MCP tools without asking.',
-  'claude-ai': `Not available yet. When the hosted endpoint is live, add it in Settings > Connectors > Add custom connector (${HOSTED_MCP}) and sign in to PiyAPI.`,
-  chatgpt: `Not available yet. When the hosted endpoint is live, add it as a custom MCP server (${HOSTED_MCP}) and sign in to PiyAPI.`,
-  'claude-api': `Run the server as a local process from your code with an MCP client: npx -y ${PACKAGE}, with PIYAPI_API_KEY in its environment. The Claude API's own MCP connector needs the hosted endpoint, which is not live yet.`,
-  'openai-responses': `Not available yet. The Responses API reaches MCP servers by URL, so it needs the hosted endpoint (${HOSTED_MCP}) once it is live.`,
+  'claude-ai': `By hand: Settings > Connectors > Add custom connector. Then press Connect, sign in to PiyAPI and choose what Claude may do. It works in claude.ai, Claude Desktop and the mobile apps.`,
+  chatgpt: `In ChatGPT, open chatgpt.com/plugins, press "+", then "Add custom MCP server". Paste the address, choose OAuth, and sign in to PiyAPI. If you do not see that choice, your plan or your workspace's admin does not allow custom servers.`,
+  'claude-api': `Your code gives Claude the address and a PiyAPI API key as authorization_token (MCP connector). Or run the server as a local process: npx -y ${PACKAGE}, with PIYAPI_API_KEY in its environment.`,
+  'openai-responses': `Your code gives OpenAI the address as an MCP tool, with a PiyAPI API key in its Authorization header.`,
   'openai-agents-sdk': `Run the server as a local process with MCPServerStdio: command npx, args -y ${PACKAGE}, PIYAPI_API_KEY in its environment.`,
 };
 /**
- * `available: false`: the app can't be connected today (it needs the hosted endpoint, which is not live); the
- * dashboard may hide it or show it as coming. Every other row is available.
+ * Apps that connect to the hosted address instead of installing a package. `button` opens the app with the address
+ * filled in, where the app has such a link (Claude: claude.com/docs/connectors/building/submission, "one-click").
  */
-const UNAVAILABLE = new Set(['claude-ai', 'chatgpt', 'openai-responses']);
+const CONNECT = {
+  'claude-ai': {
+    url: HOSTED_MCP,
+    button: {
+      label: 'Add to Claude',
+      href: `https://claude.ai/customize/connectors?${new URLSearchParams({
+        modal: 'add-custom-connector',
+        connectorName: 'PiyAPI',
+        connectorUrl: HOSTED_MCP,
+      })}`,
+    },
+  },
+  chatgpt: { url: HOSTED_MCP, button: null },
+  'claude-api': { url: HOSTED_MCP, button: null },
+  'openai-responses': { url: HOSTED_MCP, button: null },
+};
 const userNotes = (id, extra = []) => {
   if (!CATALOGUE_NOTES[id]) {
     throw new Error(`CATALOGUE_NOTES has no entry for ${id}`);
@@ -779,7 +805,7 @@ const catalogue = [
       snippetLanguage,
       configPath: where ? where(PATH_CTX) : null,
       checked: CHECKED_IN_APP.has(def.id),
-      available: !UNAVAILABLE.has(def.id),
+      connect: CONNECT[def.id] ?? null,
       notes: userNotes(def.id, keyNote ? [NO_KEY_NOTE] : []),
     };
   }),
@@ -793,7 +819,7 @@ const catalogue = [
     snippetLanguage: null,
     configPath: null,
     checked: false,
-    available: !UNAVAILABLE.has(c.id),
+    connect: CONNECT[c.id] ?? null,
     notes: userNotes(c.id, [`Docs: ${c.docs}`]),
   })),
 ];
@@ -806,6 +832,7 @@ for (const row of catalogue) {
     throw new Error(`catalogue notes for ${row.id} are developer-facing: ${row.notes}`);
   }
 }
+add('../packages/mcp-server/src/memory-skill.ts', servedSkillModule());
 // The dashboard catalogue lives in the PiyAPI repository's frontend; the public client mirror
 // (github.com/Negentro-ai/piyapi-sdks) carries packages/ and integrations/ only, without a frontend.
 if (fs.existsSync(path.join(ROOT, '..', 'frontend'))) {

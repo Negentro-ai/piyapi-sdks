@@ -95,8 +95,9 @@ async function run() {
       'memory_id',
     ]);
     // 12,190 characters before lean schemas (17 Dec 2026). store_memory's user_said (23 Dec 2026) added 288.
+    // The display title is left out: Claude Code does not put it before the model (checked 1 Jan 2027, 2.1.358).
     assert.ok(
-      JSON.stringify({ tools: core }).length < 4800,
+      JSON.stringify({ tools: core.map(({ title: _title, ...tool }) => tool) }).length < 4800,
       'core tool list grew past ~1,200 tokens'
     );
     const hosted = activeTools(

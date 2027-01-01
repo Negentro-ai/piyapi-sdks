@@ -19,6 +19,7 @@
 
 import './node18.js';
 
+import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -43,7 +44,9 @@ import {
   withClient,
   withSignal,
 } from './api-client.js';
+import { advice, setHosted } from './hosted.js';
 import { isLoopbackHost, startHttpServer, type CallerContext } from './http.js';
+import { CLIENT_INFO_KEY } from './modern.js';
 import { RECALL_RULE } from './clients.js';
 import { commitsNote, withCommitChecks } from './commit-check.js';
 import { runInstall } from './install.js';
@@ -2244,6 +2247,15 @@ function useLeanSchemas(): boolean {
 }
 
 /** Every tool this server can offer: TOOLS plus the opt-in ones (search and fetch, skills, experimental branches). */
+/**
+ * The title in both places the protocol has for it: on the tool itself (since 2025-06-18, what Claude and ChatGPT show)
+ * and in the annotations (older hosts).
+ */
+function withTitle<T extends object>(tool: T): T {
+  const title = (tool as { annotations?: { title?: string } }).annotations?.title;
+  return title ? { ...tool, title } : tool;
+}
+
 const ALL_TOOLS = [...TOOLS, ...RESEARCH_TOOLS, ...BRANCH_TOOLS, ...SKILL_TOOLS] as typeof TOOLS;
 
 function selectActiveTools(): typeof TOOLS {
@@ -2286,9 +2298,9 @@ function selectActiveTools(): typeof TOOLS {
   return ALL_TOOLS.filter((tool) => names.has(tool.name));
 }
 
-const ACTIVE_TOOLS = (
-  useLeanSchemas() ? selectActiveTools().map(leanSchema) : selectActiveTools()
-).map(withSearchLine);
+const ACTIVE_TOOLS = (useLeanSchemas() ? selectActiveTools().map(leanSchema) : selectActiveTools())
+  .map(withSearchLine)
+  .map((tool) => withTitle(tool));
 const ACTIVE_TOOL_NAMES = new Set(ACTIVE_TOOLS.map((tool) => tool.name));
 
 /** Over HTTP the folder this server runs in is not its callers' project. */
@@ -2521,8 +2533,8 @@ function abstainFields(r: Record<string, unknown>): Record<string, unknown> {
 }
 
 /** What a tool says when a context-only /ask answer fails isMemoryContext. */
-const NO_CONTEXT_ERROR =
-  'The answer held no memory context, so it is probably not from PiyAPI. Nothing is known about whether a memory exists; check PIYAPI_BASE_URL.';
+const noContextError = () =>
+  `The answer held no memory context, so it is probably not from PiyAPI. Nothing is known about whether a memory exists; ${advice('check PIYAPI_BASE_URL', 'try again in a minute')}.`;
 
 /** Whether an /ask answer holds a context at all (one may be empty), not some other server's JSON. */
 function isMemoryContext(result: unknown): boolean {
@@ -2751,9 +2763,12 @@ function handleToolCall(
   return withSignal(signal, () => reportingIgnored(args, declared, (read) => runTool(name, read)));
 }
 
+/** Of the one conversation this process serves over stdio. A hosted server serves many, and cannot tell them apart. */
+let conversation: string | undefined;
+
 async function runTool(name: string, args: Record<string, unknown>): Promise<string> {
   if (SKILL_TOOL_NAMES.has(name)) {
-    return callSkillTool(name, args, () => skillsFrom() ?? []);
+    return callSkillTool(name, args, () => skillsFrom() ?? [], conversation);
   }
   switch (name) {
     // ── Memory CRUD ────────────────────────────────────────────────────
@@ -2972,7 +2987,7 @@ async function runTool(name: string, args: Record<string, unknown>): Promise<str
         {}) as Record<string, unknown>;
       if (typeof memory.id !== 'string') {
         throw new Error(
-          'The answer held no memory, so it is probably not from PiyAPI. Nothing is known about this memory; check PIYAPI_BASE_URL.'
+          `The answer held no memory, so it is probably not from PiyAPI. Nothing is known about this memory; ${advice('check PIYAPI_BASE_URL', 'try again in a minute')}.`
         );
       }
       const meta = (memory.metadata as Record<string, unknown> | null) ?? {};
@@ -3808,7 +3823,7 @@ async function runTool(name: string, args: Record<string, unknown>): Promise<str
         // the memory context still helps the host, which answers from it as it does after get_memory_context.
         if (!isOwnKeyRequired(err)) throw err;
         const context = await apiRequest('POST', '/ask', { ...body, returnContextOnly: true });
-        if (!isMemoryContext(context)) throw new Error(NO_CONTEXT_ERROR);
+        if (!isMemoryContext(context)) throw new Error(noContextError());
         return toText(ownKeyContextResult(context, memoryContextText(context)));
       }
       return toText(askResult(result));
@@ -3855,7 +3870,7 @@ async function runTool(name: string, args: Record<string, unknown>): Promise<str
       if (args.refs_any !== undefined) body.refs_any = refsAnyArg(args.refs_any);
       const result = await apiRequest('POST', '/ask', body);
       if (!isMemoryContext(result)) {
-        throw new Error(NO_CONTEXT_ERROR);
+        throw new Error(noContextError());
       }
       const recalled = memoryContextText(result);
       const commits = await commitsNote((result as { sources?: unknown }).sources, recalled);
@@ -4538,9 +4553,15 @@ const GENERIC_USER_AGENTS =
  */
 function clientIdentity(
   server: Server,
-  extra?: { requestInfo?: { headers?: Record<string, string | string[] | undefined> } }
+  extra?: {
+    requestInfo?: { headers?: Record<string, string | string[] | undefined> };
+    _meta?: Record<string, unknown>;
+  }
 ): string | undefined {
-  const info = server.getClientVersion();
+  // Revision 2026-07-28 names the app in every request instead of once in `initialize` (modern.ts).
+  const info =
+    server.getClientVersion() ??
+    (extra?._meta?.[CLIENT_INFO_KEY] as { name?: string; version?: string } | undefined);
   if (info?.name) {
     return clientHeaderValue(info.name, info.version);
   }
@@ -4661,7 +4682,9 @@ function createServerInstance(caller?: CallerContext): Server {
       ));
     remindOfSkills = offer !== null;
     return {
-      tools: offer ? withOffer(tools, offer, ALWAYS_LOADED_TOOLS.size > 0) : tools,
+      tools: offer
+        ? withOffer(tools, offer, ALWAYS_LOADED_TOOLS.size > 0).map((tool) => withTitle(tool))
+        : tools,
     };
   });
 
@@ -4687,7 +4710,10 @@ function createServerInstance(caller?: CallerContext): Server {
       ) {
         throw new Error(
           !ACTIVE_TOOL_NAMES.has(request.params.name)
-            ? `Tool "${request.params.name}" is not enabled on this server. PIYAPI_MCP_PROFILE=full in its environment offers every tool (the default is the ${CORE_TOOL_NAMES.length} core ones), PIYAPI_MCP_TOOLS a list.`
+            ? advice(
+                `Tool "${request.params.name}" is not enabled on this server. PIYAPI_MCP_PROFILE=full in its environment offers every tool (the default is the ${CORE_TOOL_NAMES.length} core ones), PIYAPI_MCP_TOOLS a list.`,
+                `There is no tool "${request.params.name}" here. The tools are: ${[...offered].join(', ')}.`
+              )
             : toolScope(request.params.name) === null
               ? `Tool "${request.params.name}" is not offered to apps signed in with OAuth.`
               : `Tool "${request.params.name}" needs a permission this app was not given.`
@@ -5072,6 +5098,7 @@ Environment Variables:
   PIYAPI_OPENAI_APPS_CHALLENGE The domain-verification token OpenAI's plugin portal shows; served as plain text at
                                /.well-known/openai-apps-challenge
   PIYAPI_MCP_ALLOWED_ORIGINS   Comma-separated browser origins allowed on /mcp, /sse and /messages
+  PIYAPI_MCP_MODERN            "off": refuse MCP revision 2026-07-28 on /mcp (apps then use an older one)
 
 OAuth on /mcp (ChatGPT, claude.ai connectors; off unless PIYAPI_OAUTH_ISSUER is set):
   PIYAPI_OAUTH_ISSUER          Authorization server, e.g. https://api.piyapi.cloud
@@ -5091,12 +5118,15 @@ OAuth on /mcp (ChatGPT, claude.ai connectors; off unless PIYAPI_OAUTH_ISSUER is 
 
   if (options.mode === 'sse' && options.port) {
     servesOverHttp = true;
+    setHosted(!isLoopbackHost(options.host));
     // Throws on a half-set OAuth configuration: better not to start than to start without working sign-in.
     const oauth = oauthConfigFromEnv();
     const httpServer = await startHttpServer({
       host: options.host,
       port: options.port,
       createServer: createServerInstance,
+      instructions: (caller) =>
+        serverInstructions(new Set(toolsForCaller(caller).map((tool) => tool.name)), caller),
       version,
       toolCount: ACTIVE_TOOLS.length,
       resourceCount: RESOURCES.length,
@@ -5129,6 +5159,7 @@ OAuth on /mcp (ChatGPT, claude.ai connectors; off unless PIYAPI_OAUTH_ISSUER is 
     process.on('SIGINT', shutdown);
     process.on('SIGTERM', shutdown);
   } else {
+    conversation = randomUUID();
     const server = createServerInstance();
     const transport = new StdioServerTransport();
     await server.connect(transport);

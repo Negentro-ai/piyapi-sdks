@@ -2,7 +2,7 @@
  * Skills as memory (/api/v1/skills): SKILL.md procedures proposed from a finished agent session, reviewed by the
  * account owner, and served (MCP prompts and resources, export) only once approved. Never part of search or /ask.
  *
- * Importing the SDK adds these methods to PiyAPIClient: proposeSkills, listSkillSessions, getSkillSession, listSkills, getSkill, updateSkill, reviseSkill,
+ * Importing the SDK adds these methods to PiyAPIClient: proposeSkills, listSkillSessions, getSkillSession, listRepeatedWork, listSkills, getSkill, updateSkill, reviseSkill,
  * approveSkill, rejectSkill, archiveSkill, deleteSkill and exportSkills. Tests, tasks, suggestions and outcomes are in
  * skillWork.ts.
  *
@@ -100,15 +100,51 @@ export interface Skill {
   skill_md?: string;
 }
 
+/** One time some work was done: a piece of a stored session. */
+export interface SkillRun {
+  session_id: string;
+  /** Its id, from getSkillSession or listRepeatedWork. */
+  piece: string;
+}
+
+/** Work that was done more than once. */
+export interface RepeatedWork {
+  namespace: string;
+  /** What the newest of them was asked for. */
+  title: string;
+  /** Newest first. */
+  runs: Array<SkillSessionPiece & { session_id: string; last_at: string }>;
+  /** A skill was drafted from one of them before. */
+  drafted: boolean;
+}
+
+/** A command as the agent that ran it reports it. */
+export interface RanCommand {
+  /** Word for word. */
+  run: string;
+  /** What it printed that a later command or a choice depended on. */
+  printed?: string;
+}
+
 export interface ProposeSkillsInput {
   namespace?: string;
   /** The session as the PiyAPI hooks stored it (the agent's own session id works). */
   session_id?: string;
   /** Only these pieces of work in the session: ids from getSkillSession. */
   pieces?: string[];
-  /** Words about the work: the piece they fit best is read, in session_id or in the newest sessions. */
+  /** Two to five times the same work was done (listRepeatedWork): one skill is drafted from all of them. */
+  runs?: SkillRun[];
+  /**
+   * Words about the work: the piece they fit best is read, in session_id or in the newest sessions, and the other times the
+   * same work was done with it.
+   */
   about?: string;
-  /** Or the session itself. Give session_id, about, or transcript. */
+  /**
+   * With about, or with one of the pieces: what was run in that work. Most sessions are stored without their commands
+   * (transcript.talk_only), and a skill cannot name what it was not told.
+   */
+  commands?: RanCommand[];
+  /** Or the session itself. Give session_id, runs, about, or transcript. */
   transcript?: string | Array<{ role: 'user' | 'assistant' | 'system' | 'tool'; content: string }>;
   /** With session_id: propose again when the session is not what the last proposal was read from. */
   refresh?: boolean;
@@ -132,8 +168,10 @@ export interface ProposeSkillsResult {
     truncated: boolean;
     skipped_encrypted: number;
     skipped_phi: number;
+    /** Only what was said is stored of the work, and no commands came with the request: the drafts cannot name them. */
+    talk_only?: boolean;
     /** The pieces of work that were read, when it was not the whole session. */
-    pieces?: SkillSessionPiece[];
+    pieces?: Array<SkillSessionPiece & { session_id?: string }>;
     pieces_total?: number;
   };
 }
@@ -312,6 +350,10 @@ declare module './client' {
     listSkillSessions(
       options?: CallOptions & { namespace?: string; limit?: number }
     ): Promise<{ sessions: SkillSession[]; count: number }>;
+    /** Work that was done more than once in the newest sessions: what a skill is best drafted from. */
+    listRepeatedWork(
+      options?: CallOptions & { namespace?: string }
+    ): Promise<{ repeated: RepeatedWork[] }>;
     /** The pieces of work in one session, oldest first. */
     getSkillSession(
       sessionId: string,
@@ -320,6 +362,8 @@ declare module './client' {
       session_id: string;
       namespace: string;
       pieces: SkillSessionPiece[];
+      /** Only what was said is stored, and not the commands that were run. */
+      talk_only?: boolean;
       skipped_encrypted: number;
       skipped_phi: number;
     }>;
@@ -413,6 +457,18 @@ PiyAPIClient.prototype.listSkillSessions = function (
     method: 'GET',
     path: '/api/v1/skills/sessions',
     params: { namespace, limit },
+    ...pass(options),
+  });
+};
+
+PiyAPIClient.prototype.listRepeatedWork = function (
+  this: PiyAPIClient,
+  { namespace, ...options }: CallOptions & { namespace?: string } = {}
+) {
+  return httpOf(this).request({
+    method: 'GET',
+    path: '/api/v1/skills/repeated',
+    params: { namespace },
     ...pass(options),
   });
 };
